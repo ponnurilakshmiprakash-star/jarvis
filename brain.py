@@ -11,8 +11,11 @@ It chains several FREE providers and fails over automatically when one is overlo
     5.           JARVIS_RESERVE_MODELS on the primary provider (default: gemini-3.1-flash-lite, which has
                  its own free daily quota)
     6. Mistral   MISTRAL_API_KEY     (MISTRAL_MODEL; paid plans only since November 2026)
-    7. OpenRouter OPENROUTER_API_KEY (OPENROUTER_MODEL, default openrouter/free; ~50 requests/day)
-    8. Local     JARVIS_LOCAL_MODEL  (default jarvis-local = Qwen 3.5 4B running on this laptop's GPU through Ollama)
+    7. OmniRoute OMNIROUTE_API_KEY   (a free gateway running on this laptop, https://github.com/diegosouzapw/OmniRoute,
+                 that pools many providers' free tiers; OMNIROUTE_MODEL, default the combo "jarvis" made in its
+                 dashboard; OMNIROUTE_URL, default http://localhost:20128/v1)
+    8. OpenRouter OPENROUTER_API_KEY (OPENROUTER_MODEL, default openrouter/free; ~50 requests/day)
+    9. Local     JARVIS_LOCAL_MODEL  (default jarvis-local = Qwen 3.5 4B running on this laptop's GPU through Ollama)
                  The last resort while online, and the FIRST choice while the internet is down, so JARVIS keeps
                  working offline. Needs Ollama (https://ollama.com); setup.bat downloads the model.
 Only providers whose key is in .env are used. While a screenshot is in the conversation, models that can see
@@ -314,6 +317,10 @@ def build_routes() -> list[Route]:
     for m in _models(_cfg("JARVIS_RESERVE_MODELS", default="gemini-3.1-flash-lite" if is_gemini else "")):
         add(primary(m))
     extra("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1", "mistral-small-latest", "MISTRAL_MODEL", True)
+    # OmniRoute: a local gateway over many free tiers. Its "jarvis" combo should list only providers signed in with
+    # your own keys: its keyless pools are unknown third parties, and JARVIS's requests can hold private messages.
+    extra("omniroute", "OMNIROUTE_API_KEY", _cfg("OMNIROUTE_URL", default="http://localhost:20128/v1"), "jarvis",
+          "OMNIROUTE_MODEL", _cfg("OMNIROUTE_VISION", default="0") == "1")
     extra("openrouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "openrouter/free", "OPENROUTER_MODEL", False)
     extra("gemini", "GEMINI_API_KEY", DEFAULT_BASE_URL, DEFAULT_MODEL, "GEMINI_MODEL", True)
     local_url = _cfg("JARVIS_LOCAL_URL", default=LOCAL_URL)
