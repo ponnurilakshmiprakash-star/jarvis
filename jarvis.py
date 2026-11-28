@@ -60,6 +60,7 @@ import market  # noqa: E402
 import shortcuts  # noqa: E402
 import phone  # noqa: E402
 import phone_app  # noqa: E402
+import playing  # noqa: E402
 import marketing  # noqa: E402
 import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
 from memory import History, Memory  # noqa: E402
@@ -97,6 +98,11 @@ def talk_over_ignored(text: str | None, guest: bool) -> str:
     if guest and not STOP_WORDS.match(text) and not voice.WAKE_ANYWHERE.search(text):
         return "not the owner's voice"
     return ""
+
+
+# "play lo-fi music", "Jarvis, put on the new MrBeast video", "resume the song": quiet starts before the sound does
+PLAY_CMD = re.compile(r"^\W*(?:(?:hey|ok|okay)\s+)?(?:jarvis\W+)?(?:(?:please|can you|could you)\s+)?"
+                      r"(?:play|put on|start playing|resume|watch)\b", re.I)
 # "open the holo desk", "Jarvis, holo desk", "close the command centre": done at once, without asking the AI.
 # (Speech recognition often hears "holo" as "hollow", "halo" or "holla".)
 DESK_CMD = re.compile(
@@ -343,6 +349,10 @@ class JarvisApp:
                                      on_end=lambda: self.ui_q.put(("focus_end", None)))
         self.focus_held: list = []  # messages that arrived during a focus session
         tools.FOCUS = self.focus
+        # Watching a video, listening to music or playing a game: JARVIS keeps its own news until it stops
+        self.playing = playing.Playing(on_change=lambda on: self.ui_q.put(("playing", on)), check_phone=not smoke)
+        self.playing_held: list = []  # messages that arrived meanwhile
+        self.playing_info: list = []  # notices JARVIS would have said meanwhile
         self.watchers = watchers.Watchers(alert=lambda m: self.ui_q.put(("alert", (m, False))),
                                           resolve=tools._resolve,
                                           fetch_text=lambda url: tools.read_webpage(url, max_chars=20000))
@@ -393,6 +403,7 @@ class JarvisApp:
             answering.AGENT.start()
             cloud.CLOUD.start()  # heartbeat to JARVIS Cloud (if set up), before Telegram takes the bot back
             self.message_watcher.start()
+            self.playing.start()
             self.telegram.start()
             self.calendar_alerts.start()
             self.presence.start()
@@ -730,6 +741,8 @@ class JarvisApp:
         if STOP_WORDS.match(text):
             self.stop_all()
             return
+        if origin in ("voice", "typed", "follow_up") and PLAY_CMD.match(text):
+            self.playing.asked_to_play()
         desk = DESK_CMD.match(text) if origin != "guest" else None  # (not for voices that aren't the owner's)
         if desk:  # at once, without the AI, and without dropping the task JARVIS is doing
             verb = (desk.group(1) or "").lower()
@@ -1001,11 +1014,15 @@ class JarvisApp:
             elif self.confirm_listen_pending and self.pending_confirm:
                 self.confirm_listen_pending = False
                 self.ears.listen_now(8.0, f"confirm:{self.confirm_id}")
-            elif self.queued_messages and not self.busy and not self.ears.listening and not self.pending_confirm:
+            elif ((self.playing_held or self.playing_info) and not self.playing.active and not self.busy
+                  and not self.ears.listening and not self.pending_confirm and not self.on_call):
+                self._catch_up_after_playing()  # the video, music or game stopped: what came meanwhile, once
+            elif (self.queued_messages and not self.busy and not self.ears.listening and not self.pending_confirm
+                  and not self.playing.active):
                 msgs, self.queued_messages = self.queued_messages, []
                 self.announce_messages(msgs)
             elif (self.queued_info and not self.busy and not self.ears.listening and not self.pending_confirm
-                  and not self.on_call):
+                  and not self.on_call and not self.playing.active):
                 infos, self.queued_info = self.queued_info, []
                 if self.cfg["speak"] and not in_quiet_hours():
                     self.speaker.say(" ".join(infos[-3:]))
@@ -1079,11 +1096,16 @@ class JarvisApp:
                 self.write("JARVIS", reply, "jarvis")
                 threading.Thread(target=self.telegram.send, args=(reply,), daemon=True).start()
                 return
+            if origin == "routine" and self.playing.active:  # a scheduled job's result: in the catch-up afterwards
+                self.write("JARVIS", reply, "jarvis")
+                self._phone_alert(f"⏰ {reply}")
+                self.playing_info.append(messaging._short(reply, 240))
+                return
             self.say(reply)
             if origin == "routine":
                 self.telegram.alert(f"⏰ {reply}")
-            if origin in ("voice", "follow_up") and self.cfg["follow_up"]:  # keep the conversation going
-                self.follow_up_pending = True
+            if origin in ("voice", "follow_up") and self.cfg["follow_up"] and not self.playing.active:
+                self.follow_up_pending = True  # keep the conversation going (not over a video: it'd hear the video)
             if origin == "routine" or (not self.root.winfo_viewable() and not self.cfg["speak"]):
                 self.notify(reply)
         elif kind == "interim":
@@ -1092,8 +1114,8 @@ class JarvisApp:
             result, origin = val
             if result.speak:
                 self.say(result.reply)
-                if origin == "voice" and self.cfg["follow_up"]:  # keep the conversation going, as after a reply
-                    self.follow_up_pending = True
+                if origin == "voice" and self.cfg["follow_up"] and not self.playing.active:
+                    self.follow_up_pending = True  # keep the conversation going, as after a reply
             else:  # media keys and mute: a sound, not words over the music
                 self.write("JARVIS", result.reply, "jarvis")
                 voice.sound("done")
@@ -1123,6 +1145,15 @@ class JarvisApp:
                 return
             log.info("heard (%s%s): %s", tag, f", {speaker}" if speaker else "", text)
             guest = speaker == "guest"
+            if (text and self.playing.active and not (self.pending_confirm or self.pending_last_chance)
+                    and (guest or (speaker == "unsure" and tag != "command")) and not STOP_WORDS.match(text)):
+                # a video or game is playing: voices that aren't clearly the owner's are the video's, not a request
+                log.info("ignored a voice that isn't the owner's while %s plays", self.playing.reason())
+                self.write("", "  (something's playing and that didn't sound like my owner, so I left it; say "
+                           "\"Jarvis\" to ask me)", "tool")
+                if tag == "barge":
+                    self.speaker.resume_cut(max_age=45)
+                return
             if tag == "barge":  # someone talked over JARVIS while it was speaking
                 why = "" if (self.pending_confirm or self.pending_last_chance) else talk_over_ignored(text, guest)
                 if why:
@@ -1198,17 +1229,24 @@ class JarvisApp:
             message, critical = val
             self._log_event("alert", message)
             self.write("", f"  ⚠ {message}", "alert")
-            self.telegram.alert(f"⚠ {message}")
+            if critical:
+                self.telegram.alert(f"⚠ {message}")
+            else:
+                self._phone_alert(f"⚠ {message}")
             self.notify(message, "JARVIS alert")
-            if critical or not in_quiet_hours():
+            if not critical and self.playing.active:
+                self.playing_info.append(message)  # said after the video or game
+            elif critical or not in_quiet_hours():
                 self.speaker.say(message)
         elif kind == "info":  # something JARVIS finished in the background (notes written, sign-in done...)
             self._log_event("alert", val)
             self.write("", f"  ✓ {val}", "alert")
-            self.telegram.alert(f"✓ {val}")
+            self._phone_alert(f"✓ {val}")
             self.notify(val, "JARVIS")
             if self.cfg["speak"] and not in_quiet_hours():
-                if (self.busy or self.ears.listening or self.on_call or self.pending_confirm
+                if self.playing.active:
+                    self.playing_info.append(val)  # said after the video or game
+                elif (self.busy or self.ears.listening or self.on_call or self.pending_confirm
                         or self.pending_last_chance):
                     self.queued_info.append(val)  # less important than what's going on: say it once JARVIS is free
                 else:
@@ -1217,12 +1255,15 @@ class JarvisApp:
             self.on_gesture(val)
         elif kind == "briefing":  # morning briefing / break nudge (JARVIS speaking first)
             self.write("JARVIS", val, "jarvis")
-            if self.cfg["speak"] and not in_quiet_hours() and not self.ears.listening:
+            if (self.cfg["speak"] and not in_quiet_hours() and not self.ears.listening
+                    and not self.playing.active):
                 self.speaker.say(val)
             else:
                 self.notify(val, "JARVIS")
         elif kind == "care":  # eye break / posture reminder
             self.write("", f"  🌿 {val}", "alert")
+            if self.playing.active:  # (not over a film or a game; it's in the window)
+                return
             if self.cfg["speak"] and not self.ears.listening:
                 self.speaker.say(val)
             else:
@@ -1252,13 +1293,13 @@ class JarvisApp:
                 self.speaker.stop()
         elif kind == "messages":
             for m in val:
-                self._log_event("call" if m["call"] else "message", f"{m['sender']} on {m['app']}")
+                self._log_event("call" if m["call"] else "message", f"{m['sender']} in {m['app']}")
                 log.info("new %s message (%s)", m["app"], "call" if m["call"] else "group" if m["group"]
                          else f"direct, {m.get('kind', '?')}")
                 if m["call"]:
                     self.telegram.alert(f"📞 {m['sender']} is calling you on {m['app']}")
                 elif not m["group"] or messaging.ANNOUNCE == "all":  # who wrote, not what: that stays here
-                    self.telegram.alert(f"💬 New {m['app']} message from {m['sender']}")
+                    self._phone_alert(f"💬 {m['sender']} in {m['app']}")
             if self.on_call or (answering.AGENT is not None and answering.AGENT.call is not None):
                 val = [m for m in val if not m["call"]]  # JARVIS is answering that call: no announcement
                 if not val:
@@ -1270,6 +1311,11 @@ class JarvisApp:
                     return
             if self.focus.active:  # hold messages until the session ends; calls still come through
                 self.focus_held.extend(m for m in val if not m["call"])
+                val = [m for m in val if m["call"]]
+                if not val:
+                    return
+            if self.playing.active:  # watching or playing something: one catch-up afterwards; calls come through
+                self.playing_held.extend(m for m in val if not m["call"])
                 val = [m for m in val if m["call"]]
                 if not val:
                     return
@@ -1309,17 +1355,13 @@ class JarvisApp:
             self.speaker.say(val)
         elif kind == "focus_end":
             held, self.focus_held = self.focus_held, []
-            if held:
-                who: dict[str, int] = {}
-                for m in held:
-                    key = f"{m['sender']} on {m['app']}"
-                    who[key] = who.get(key, 0) + 1
-                parts = [f"{n} from {k}" if n > 1 else k for k, n in list(who.items())[:4]]
-                more = f" and {len(who) - 4} more" if len(who) > 4 else ""
-                line = (f"While you were focusing, {len(held)} message{'s' if len(held) > 1 else ''} came in: "
-                        f"{', '.join(parts)}{more}.")
+            line = messaging.announcement(held, catch_up=True) if held else None
+            if line:
+                line = line.replace("While you were busy", "While you were focusing", 1)
                 self.write("", f"  ✉ {line}", "alert")
                 self.speaker.say(line)
+        elif kind == "playing":
+            pass  # (the status line shows it; the pump says what was held once it stops)
         elif kind == "show":
             self.show_window()
         elif kind == "ask":
@@ -1407,6 +1449,8 @@ class JarvisApp:
         if self.interpreter.active:
             a, b = self.interpreter.pair
             parts.append(f"⇄ {a.upper()} – {b.upper()}")
+        if self.playing.active:
+            parts.append("🔇 QUIET WHILE PLAYING")
         return "   ·   ".join(parts)
 
     def _on_new_messages(self, msgs: list):
@@ -1450,16 +1494,31 @@ class JarvisApp:
         if self.cfg["speak"] and not in_quiet_hours():
             self.speaker.say(line)
 
-    def announce_messages(self, msgs: list):
-        line = messaging.announcement(msgs)
+    def announce_messages(self, msgs: list, catch_up: bool = False):
+        line = messaging.announcement(msgs, catch_up=catch_up)
         if not line:
             return
         self.write("", f"  ✉ {line}", "alert")
         if in_quiet_hours() or not self.cfg["speak"]:
             return
         self.speaker.say(line)
-        if self.cfg["follow_up"] and not any(m["call"] for m in msgs):
+        if self.cfg["follow_up"] and not any(m["call"] for m in msgs) and not self.playing.active:
             self.follow_up_pending = True  # listen for a reply ("tell her I'm on my way"), no wake word needed
+
+    def _phone_alert(self, text: str):
+        """A notice copied to Telegram when the owner seems away, but not while a video or game is on: they're here
+        (just not touching the mouse), and a popup on the phone would interrupt a game there. Locked screen: sent."""
+        if not self.playing.active or telegram_bot.screen_locked():
+            self.telegram.alert(text)
+
+    def _catch_up_after_playing(self):
+        """The video, music or game stopped: the messages and notices held meanwhile, said once and short."""
+        held, self.playing_held = self.playing_held, []
+        infos, self.playing_info = self.playing_info, []
+        if held:
+            self.announce_messages(held, catch_up=True)
+        if infos:
+            self.queued_info.extend(infos[-2:])  # said by the pump right after (when the speaker is free)
 
     # ------------------------------------------------------------------ HUD
     def animate(self):
@@ -1484,6 +1543,7 @@ class JarvisApp:
             bg_jobs.JOBS.stop()
         self.monitor.stop()
         self.message_watcher.stop()
+        self.playing.stop()
         self.telegram.stop()
         self.calendar_alerts.stop()
         self.watchers.stop()

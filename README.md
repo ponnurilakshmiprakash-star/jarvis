@@ -233,7 +233,7 @@ video. The studio needs FFmpeg (`winget install -e --id Gyan.FFmpeg`); JARVIS as
 ### Messages and calls
 | You say | What happens |
 |---|---|
-| (nothing) | When a WhatsApp, Telegram or SMS message arrives, JARVIS reads it out ("Sir, WhatsApp message from Mom: are you coming?") and listens a few seconds for your reply. Group chats are not read out (`JARVIS_ANNOUNCE_MESSAGES=all` reads them too, `off` stops it); you can still ask about them. Quiet hours apply. |
+| (nothing) | When a message arrives (WhatsApp, Telegram, SMS, or Snapchat, Instagram and others copied from your phone by Phone Link), JARVIS says who and where, once: "Message from Mom in WhatsApp." Several at once: "Messages from Mom in WhatsApp and Pani in Snapchat." The same person in the same app isn't announced again for 3 minutes (Snapchat sends several notices per message), and "is typing" notices are skipped. The words are read only when they sound urgent ("call me", "emergency"...); ask "what did Mom say?" for the rest. It then listens a few seconds for your reply. Group chats are not announced (`JARVIS_ANNOUNCE_MESSAGES=all` announces them too, `off` stops it); you can still ask about them. Quiet hours apply. |
 | "Read my messages" / "any unread WhatsApp chats?" | Lists new messages, or every unread WhatsApp chat with its latest message. |
 | "What did Mom say?" | Opens that WhatsApp chat and reads the latest messages. |
 | "Reply: I'll be there by 8" / "tell Ravi I'm running late" | Opens the chat in WhatsApp, types the message and reads it back: "Sending to Ravi on WhatsApp: I'm running late. Say stop to cancel." It sends after about 3 seconds unless you say **stop** (or "no", "wait", or press Esc). Say **"send it"** to send at once; say a change ("make it 9 instead") and it cancels and redoes it. |
@@ -282,6 +282,22 @@ answering for me".
 Battery low/critical, battery fully charged, CPU pegged for minutes (names the culprit), memory almost full, disk
 nearly full, internet lost/restored. Alerts only *inform*: JARVIS never acts unless you ask. Set quiet hours with
 `JARVIS_QUIET_HOURS=23-7`.
+
+### Quiet while you watch or play
+While you're watching a video, listening to music or playing a game, JARVIS doesn't interrupt. It counts as playing
+when another app on the laptop makes sound for a couple of seconds (a notification ding doesn't count), when a
+full-screen app or game is in front, when music or a video plays on your phone or a game is open on it (when JARVIS
+is linked to the phone), and for a minute after you ask JARVIS to play something ("play some music", "put on
+YouTube"), so it's quiet before the sound even starts. It stays quiet through short silent moments, until 30 seconds
+after the sound stops. The window's status line shows "QUIET WHILE PLAYING".
+- New messages, background notices, break reminders, briefings and scheduled results wait: when the playing stops,
+  JARVIS says them in one short catch-up ("While you were busy: messages from Mom in WhatsApp and Pani in
+  Snapchat."). They're in the window straight away, and aren't copied to Telegram meanwhile (unless the laptop is
+  locked).
+- What you ask still gets an answer, but JARVIS doesn't keep listening afterwards, and voices that don't sound like
+  yours (the video's) are ignored, so it doesn't answer the TV.
+- Incoming calls, reminders you set and critical alerts (battery about to die) still speak.
+- `JARVIS_QUIET_WHILE_PLAYING=off` turns it off.
 
 ## Your phone: Telegram remote
 Control JARVIS from anywhere through your own private Telegram bot:

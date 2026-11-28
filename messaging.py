@@ -30,7 +30,6 @@ from typing import Callable
 
 import psutil
 
-import settings
 from settings import env, log
 
 # Wired by the app: say `summary` aloud and give the user a moment to say "stop". True = go ahead.
@@ -114,6 +113,29 @@ def _shape(x, texts: list, acts: list, sound: str, launch: str, call: bool) -> s
             f"link_says_call={bool(_CALL_LINK.search(launch))} call={call}")
 
 
+# Notices that aren't a message yet, or titles that name the app instead of the person (Snapchat's own layout).
+_TYPING = re.compile(r"\bis typing\b|\btyping\s*(?:…|\.\.\.)|టైప్ చేస్తున్నారు", re.I)
+_GENERIC_TITLE = re.compile(r"^(?:new\s+)?(?:chats?|snaps?|messages?|notifications?)$", re.I)
+_SENDER_IN = [re.compile(p, re.I | re.S) for p in (
+    r"^(?:new\s+\w+\s+)?from\s+(.{1,40}?)\s*(?:[:.!]|$)",  # "from Pani", "New Chat from Pani: hi"
+    r"^(.{1,40}?)\s+(?:sent you|sent a|replied|reacted|mentioned you|added you|is calling|wants to)\b",
+    r"^(.{1,40}?):\s+\S")]  # "Pani: hi"
+
+
+def _generic_title(title: str, app: str) -> bool:
+    t = (title or "").strip().lower()
+    return not t or t == (app or "").strip().lower() or bool(_GENERIC_TITLE.match(t))
+
+
+def _sender_in(body: str) -> str:
+    """The person a notice's text names, when its title only names the app: 'from Pani' -> 'Pani'."""
+    for pattern in _SENDER_IN:
+        m = pattern.match((body or "").strip())
+        if m and m.group(1).strip() and not _generic_title(m.group(1), ""):
+            return m.group(1).strip()
+    return ""
+
+
 def _parse_toast(app: str, payload) -> dict | None:
     try:
         x = ET.fromstring(payload.decode("utf-8", "replace") if isinstance(payload, bytes) else payload)
@@ -148,6 +170,12 @@ def _parse_toast(app: str, payload) -> dict | None:
     if _MISSED.search(f"{main[0]} {body}") and x.get("scenario") != "incomingCall":
         call = False  # "Missed voice call": nothing to pick up
     video = bool(re.search(r"\bvideo\b|వీడియో", " ".join([main[0], body, *actions, *codes]), re.I))
+    if not group and not call and _TYPING.search(f"{chat} {body}"):
+        return None  # "Pani is typing…": the message itself comes next
+    if not group and _generic_title(chat, via or app):  # "Snapchat" / "New message" as the title, the name below
+        found = _sender_in(body)
+        if found:
+            chat = sender = found
     if not body and not call:
         body = "(no text: a photo, voice note, sticker or call)"
     return {"app": via or app, "chat": chat, "sender": sender, "text": body, "group": group, "call": call,
@@ -251,34 +279,60 @@ def _short(text: str, n: int = 180) -> str:
     return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + "…"
 
 
-def announcement(msgs: list[dict]) -> str | None:
-    """What JARVIS says about newly arrived messages (None = stay quiet)."""
+REPEAT_AFTER = 180.0  # seconds before the same person in the same app is announced again
+_LAST_SAID: dict[tuple[str, str], float] = {}  # (app, who) -> when JARVIS last announced them
+
+
+def _from(m: dict) -> str:
+    """'Pani in Snapchat' / 'Ravi in Family, on WhatsApp' (who and where, the way it's said)."""
+    if m["group"]:
+        return (f"{m['sender']} in {m['chat']}, on {m['app']}" if m["sender"] else f"{m['chat']}, on {m['app']}")
+    if _generic_title(m["chat"], m["app"]):  # no name in the notice at all: "Message from Snapchat."
+        return m["app"]
+    return f"{m['chat']} in {m['app']}"
+
+
+def _and(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def announcement(msgs: list[dict], catch_up: bool = False, now: float | None = None) -> str | None:
+    """What JARVIS says about newly arrived messages, in one short line: "Message from Pani in Snapchat." Who and
+    where, said once: the words stay unread unless the message sounds urgent (the owner asks to hear them), and the
+    same person isn't announced again for a few minutes. catch_up: messages held while the owner was busy (said
+    together afterwards, repeats included). None = stay quiet."""
     if ANNOUNCE == "off":
         return None
+    now = time.time() if now is None else now
     pick = [m for m in msgs if m["call"] or ANNOUNCE == "all" or not m["group"]]
     if not pick:
         return None
-    sir = f"{settings.ADDRESS[0].upper()}{settings.ADDRESS[1:]}, " if settings.ADDRESS else ""
     calls = [m for m in pick if m["call"]]
     if calls:
-        return f"{sir}{_who(calls[-1])} is calling you on {calls[-1]['app']}."
+        return f"{_who(calls[-1])} is calling you on {calls[-1]['app']}."
     with _lock:
-        _ANNOUNCED.extend((time.time(), m) for m in pick)
-    chats = list(dict.fromkeys((m["app"], _who(m)) for m in pick))
-    if len(chats) == 1:
-        app, who = chats[0]
-        if len(pick) == 1:
-            return f"{sir}{app} message from {who}: {_short(pick[0]['text'])}"
-        return f"{sir}{len(pick)} {app} messages from {who}: " + _short(". ".join(m["text"] for m in pick), 260)
+        _ANNOUNCED.extend((now, m) for m in pick)
+        if not catch_up:  # the same person a moment ago (Snapchat sends several notices per message): once is enough
+            pick = [m for m in pick if now - _LAST_SAID.get((m["app"], _who(m)), 0) >= REPEAT_AFTER
+                    or URGENT.search(m.get("text") or "")]
+        for m in pick:
+            _LAST_SAID[(m["app"], _who(m))] = now
+    if not pick:
+        return None
+    chats = list(dict.fromkeys(_from(m) for m in pick))
     urgent = [m for m in pick if URGENT.search(m.get("text") or "")]
-    if urgent:  # the urgent one first, the rest in a few words
-        u, rest = urgent[-1], len(pick) - 1
-        return (f"{sir}urgent {u['app']} message from {_who(u)}: {_short(u['text']).rstrip('.')}. Plus {rest} "
-                f"more new message{'s' if rest != 1 else ''}.")
-    counts = collections.Counter(who for _, who in ((m["app"], _who(m)) for m in pick))
-    parts = [f"{n} from {who}" for who, n in counts.most_common(4)]
-    return f"{sir}{len(pick)} new messages: " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1
-                                                  else parts[0]) + "."
+    if urgent:  # the urgent one's words, the rest by name
+        u = urgent[-1]
+        others = [c for c in chats if c != _from(u)]
+        line = (f"Urgent message from {_from(u)}: {_short(u['text'], 140).rstrip('.')}."
+                + (f" Also messages from {_and(others[:3])}." if others else ""))
+    elif len(chats) == 1:
+        n = len(pick)
+        line = f"{'Message' if n == 1 else f'{n} messages'} from {chats[0]}."
+    else:
+        more = len(chats) - 3
+        line = "Messages from " + _and(chats[:3] + ([f"{more} more"] if more > 0 else [])) + "."
+    return f"While you were busy: {line[0].lower()}{line[1:]}" if catch_up else line
 
 
 def prompt_context() -> str:
