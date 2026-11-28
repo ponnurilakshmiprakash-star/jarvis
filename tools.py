@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -122,13 +123,27 @@ def _truncate(text: str, limit: int = 12000) -> str:
 
 
 def _http(url: str, data: dict | None = None, timeout: float = 15, accept: str = "*/*") -> str:
+    """GET (or POST with `data`) a page as text. A GET that hits a passing server error (a 503 from the weather
+    service, say) or a dropped connection is tried once more at once: cheaper than the AI giving up on the tool and
+    searching the web instead. A timeout isn't retried (that would only double the wait)."""
     body = urllib.parse.urlencode(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers={
         "User-Agent": UA, "Accept": accept, "Accept-Language": f"{LANGUAGE},en;q=0.8"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read(4_000_000)
-        charset = r.headers.get_content_charset() or "utf-8"
-    return raw.decode(charset, errors="replace")
+    tries = 1 if body else 2
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read(4_000_000)
+                charset = r.headers.get_content_charset() or "utf-8"
+            return raw.decode(charset, errors="replace")
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or attempt == tries - 1:
+                raise
+        except (urllib.error.URLError, ConnectionError) as e:
+            if isinstance(getattr(e, "reason", None), TimeoutError) or attempt == tries - 1:
+                raise
+        time.sleep(0.4)
+    raise RuntimeError("unreachable")
 
 
 def _strip_tags(s: str) -> str:

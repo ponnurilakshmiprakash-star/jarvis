@@ -1016,6 +1016,7 @@ class Speaker:
     def _speak_streaming(self, parts: list[str]):
         """Neural voice, played while it is still arriving: the first words start ~0.3 s sooner, and the next
         sentence is already downloading while this one plays."""
+        asked = time.time()
         streams = [_NeuralStream(p) for p in parts[:2]]
         for i, part in enumerate(parts):
             if self._halted():
@@ -1029,6 +1030,8 @@ class Speaker:
                 streams.append(_NeuralStream(parts[i + 2]))
             st = streams[i]
             st.started.wait(20)
+            if not i:
+                log.info("voice: first sound %.2f s after the text arrived", time.time() - asked)
             if not st.has_audio():
                 log.warning("neural voice unavailable (%s); using the Windows voice", st.error or "no audio")
                 self._edge_retry = time.time() + 120  # try the neural voice again in a couple of minutes
@@ -1334,7 +1337,8 @@ class _EdgeLink:
         v = _voice_for(text)
         config = TTSConfig(v, VOICE_RATE, "+0%", _pitch_for(v), "SentenceBoundary")
         self._used = time.time()
-        await self._ws.send_str(ssml_headers_plus_data(connect_id(), date_to_string(), mkssml(config, text)))
+        await self._ws.send_str(ssml_headers_plus_data(connect_id(), date_to_string(),
+                                                       mkssml(config, ssml_safe(text))))
         sent = False
         async for msg in self._ws:
             if msg.type == aiohttp.WSMsgType.TEXT:
@@ -1365,6 +1369,14 @@ class _EdgeLink:
 
 
 _LINK = _EdgeLink()
+
+
+def ssml_safe(text: str) -> str:
+    """Text as it has to go inside the voice service's SSML: a raw "<" or "&" (an "R&D", a stray "<silent") makes
+    the service drop the connection, which used to cost two reconnects and a slow one-off connection."""
+    from xml.sax.saxutils import escape
+    from edge_tts.communicate import remove_incompatible_characters
+    return escape(remove_incompatible_characters(text))
 
 
 def prewarm():

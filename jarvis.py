@@ -1022,8 +1022,8 @@ class JarvisApp:
             reply, origin = val
             self.state = "idle"
             self.desk.refresh()  # a routine, deadline or expense may have changed (only works while it's open)
-            if origin == "follow_up" and SILENT.match(reply or ""):
-                log.info("conversation mode: the words weren't meant for JARVIS; stayed quiet")
+            if SILENT.match(reply or ""):  # the brain judged the words weren't meant for JARVIS (room chatter)
+                log.info("%s: the words weren't meant for JARVIS; stayed quiet", origin)
                 self.write("", "  (that didn't sound meant for me, so I stayed quiet)", "tool")
                 return
             if origin != "telegram":  # HUD sound: done after an action, a low tone when it didn't work

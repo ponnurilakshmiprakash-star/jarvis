@@ -4,12 +4,12 @@ It chains several FREE providers and fails over automatically when one is overlo
 
     1. Primary   JARVIS_BASE_URL / JARVIS_MODEL / JARVIS_API_KEY   (default: gemini-flash-lite-latest, fast,
                  sees the screen)
-    2.           JARVIS_FALLBACK_MODEL on the same provider        (default: gemini-flash-latest, smarter but
-                 only ~20 free requests a day)
-    3. Groq      GROQ_API_KEY        (GROQ_MODEL, default openai/gpt-oss-120b; very fast, text only)
-    4.           GROQ_VISION_MODEL   (default qwen/qwen3.8-27b; sees the screen)
-    5.           JARVIS_RESERVE_MODELS on the primary provider (default: gemini-3.1-flash-lite, which has
+    2.           JARVIS_RESERVE_MODELS on the primary provider (default: gemini-3.1-flash-lite: as fast, with
                  its own free daily quota)
+    3.           JARVIS_FALLBACK_MODEL on the same provider        (default: gemini-flash-latest, smarter but
+                 slower and only ~20 free requests a day, so it is never asked just because another is slow)
+    4. Groq      GROQ_API_KEY        (GROQ_MODEL, default openai/gpt-oss-120b; very fast, text only)
+    5.           GROQ_VISION_MODEL   (default qwen/qwen3.8-27b; sees the screen)
     6. Mistral   MISTRAL_API_KEY     (MISTRAL_MODEL; paid plans only since November 2026)
     7. OmniRoute OMNIROUTE_API_KEY   (a free gateway running on this laptop, https://github.com/diegosouzapw/OmniRoute,
                  that pools many providers' free tiers; OMNIROUTE_MODEL, default the combo "jarvis" made in its
@@ -20,8 +20,8 @@ It chains several FREE providers and fails over automatically when one is overlo
                  working offline. Needs Ollama (https://ollama.com); setup.bat downloads the model.
 Only providers whose key is in .env are used. While a screenshot is in the conversation, models that can see
 are tried first. Comma-separate several models in JARVIS_FALLBACK_MODEL / JARVIS_RESERVE_MODELS; "off" disables one.
-If a model hasn't answered after JARVIS_HEDGE_SECONDS (default 2.5), the next provider is asked as well and the
-first answer wins.
+If a model hasn't answered after JARVIS_HEDGE_SECONDS (default 2.5), another one is asked as well and the first
+answer wins; a backup that fails is rested and the next one asked at once, so one hung model can't stall a reply.
 """
 from __future__ import annotations
 
@@ -72,6 +72,8 @@ PARALLEL_SAFE = {"get_weather", "get_news", "web_search", "read_webpage", "check
                  "search_files", "find_files", "list_files", "read_file", "system_info", "read_messages",
                  "search_past_conversations", "cloud_status", "deep_think", "analyze_data", "stock_market"}
 HEDGE_AFTER = float(os.environ.get("JARVIS_HEDGE_SECONDS", "").strip() or 2.5)
+HEDGE_AGAIN = 6.0  # still no answer this long after the last backup was asked: ask one more
+HEDGE_MAX = 3      # backups asked per request at most (they spend free-tier requests)
 # Cloud providers: give up connecting after a few seconds (a dead connection then fails over quickly).
 CLOUD_TIMEOUT = Timeout(60.0, connect=6.0)
 
@@ -269,6 +271,7 @@ class Route:
     down_until: float = 0.0   # circuit breaker: skip this route until then
     effort: str | None = None  # reasoning_effort sent to the model (Gemini: "minimal" thinking = fast answers)
     local: bool = False       # runs on this laptop (Ollama): works without internet
+    hedge: bool = True        # may be asked alongside a slow route (not a model with only a few free requests)
 
     @property
     def label(self) -> str:
@@ -302,8 +305,15 @@ def build_routes() -> list[Route]:
                      effort=effort if is_gemini else None)
 
     add(primary(model))
-    for m in _models(_cfg("JARVIS_FALLBACK_MODEL", default=SMART_MODEL if is_gemini else "")):
+    # The reserve models (as fast, their own free quota) answer before the smart fallback: when the main model is
+    # overloaded or out of quota, a quick answer beats a slow, deliberate one, and the fallback's few free requests
+    # a day are kept for when the fast models can't answer at all.
+    for m in _models(_cfg("JARVIS_RESERVE_MODELS", default="gemini-3.1-flash-lite" if is_gemini else "")):
         add(primary(m))
+    for m in _models(_cfg("JARVIS_FALLBACK_MODEL", default=SMART_MODEL if is_gemini else "")):
+        smart = primary(m)
+        smart.hedge = False
+        add(smart)
 
     def extra(pname, key_env, url, default_model, model_env, vision):
         k = _cfg(key_env)
@@ -317,8 +327,6 @@ def build_routes() -> list[Route]:
     groq = "https://api.groq.com/openai/v1"
     extra("groq", "GROQ_API_KEY", groq, "openai/gpt-oss-120b", "GROQ_MODEL", False)
     extra("groq", "GROQ_API_KEY", groq, "qwen/qwen3.8-27b", "GROQ_VISION_MODEL", True)
-    for m in _models(_cfg("JARVIS_RESERVE_MODELS", default="gemini-3.1-flash-lite" if is_gemini else "")):
-        add(primary(m))
     extra("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1", "mistral-small-latest", "MISTRAL_MODEL", True)
     # OmniRoute: a local gateway over many free tiers. Its "jarvis" combo should list only providers signed in with
     # your own keys: its keyless pools are unknown third parties, and JARVIS's requests can hold private messages.
@@ -692,6 +700,16 @@ SHARED_ROUTES: list[Route] = []  # the running Brain's routes, so one-off calls 
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 
 
+def drop_thinking(text: str) -> str:
+    """A reply without a reasoning model's <think> notes, also when only their end made it into the reply."""
+    text = _THINK.sub("", text)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
+    elif text.lstrip().startswith("<think>"):  # notes cut off before the answer: nothing to say from them
+        text = ""
+    return text.strip()
+
+
 def complete(prompt: str, system: str = "", *, local_first: bool = False, local_only: bool = False,
              cloud_only: bool = False, max_tokens: int = 4096, timeout: float = 120.0,
              image: tuple[str, str] | None = None) -> str:
@@ -1041,6 +1059,8 @@ class Brain:
             if not response.choices:
                 return self._failed("The model returned an empty response. Please try again.")
             msg = response.choices[0].message
+            if msg.content and "think>" in msg.content:  # a reasoning model's notes: never spoken or kept
+                msg.content = drop_thinking(msg.content)
             if not msg.tool_calls and self._declined_by_model(response.choices[0].finish_reason, msg.content or ""):
                 continue  # ask another model the same thing
             entry = msg.model_dump(exclude_none=True)
@@ -1080,16 +1100,18 @@ class Brain:
                     self.messages.append({"role": "tool", "tool_call_id": call.id,
                                           "content": self._switch_on(args.get("names"))})
                     continue
+                started = time.time()
                 output, is_error = early.get(call.id) or tools.execute(call.function.name, args)
+                took = time.time() - started
                 self._used.append(call.function.name)
                 if call.function.name in PRIVATE_TOOLS:  # keep people's messages out of the log file
                     shown_args = {k: (f"<{len(str(v))} chars>" if k == "text" else v) for k, v in args.items()}
                     shown_out = str(output)[:300].replace("\n", " | ") if call.function.name in (
                         "send_message", "make_call") else f"<{len(str(output))} chars>"
-                    log.info("tool %s(%s) -> %s", call.function.name, _short(shown_args), shown_out)
+                    log.info("tool %s(%s) -> %s [%.1f s]", call.function.name, _short(shown_args), shown_out, took)
                 else:
-                    log.info("tool %s(%s) -> %s", call.function.name, _short(args),
-                             "[image]" if isinstance(output, dict) else str(output)[:300].replace("\n", " | "))
+                    log.info("tool %s(%s) -> %s [%.1f s]", call.function.name, _short(args),
+                             "[image]" if isinstance(output, dict) else str(output)[:300].replace("\n", " | "), took)
                 if isinstance(output, dict) and "__image__" in output:  # screenshot
                     self.messages.append({"role": "tool", "tool_call_id": call.id,
                                           "content": output["note"] + " (image follows)"})
@@ -1176,12 +1198,10 @@ class Brain:
                 if self.cancelled.is_set():
                     raise _Cancelled()
                 try:
-                    backup = None
+                    backups = []
                     if attempt == 0 and HEDGE_AFTER > 0 and not offline and not route.local:
-                        # a different provider to ask if this one is slow (never the local model: it's slower)
-                        backup = next((r for r in order[i + 1:] if r.down_until <= time.time() and not r.local
-                                       and r.client is not route.client and (r.vision or not needs_vision)), None)
-                    winner, response = self._send_hedged(route, backup)
+                        backups = _backups(order[i + 1:], route, needs_vision)
+                    winner, response = self._send_hedged(route, backups)
                     winner.down_until = 0.0
                     self.winner = winner
                     self.offered = ({t["function"]["name"] for t in self.local_tools} | {"more_tools"}
@@ -1216,6 +1236,11 @@ class Brain:
                         raise _Cancelled()
                 except (RateLimitError, InternalServerError) as e:
                     first_error = first_error or e
+                    if isinstance(e, InternalServerError) and i < len(order) - 1:
+                        # overloaded: the next model answers sooner than a retry here would
+                        route.down_until = time.time() + 30
+                        log.info("%s is overloaded (%s); asking the next model", route.label, e.status_code)
+                        break
                     out_of_quota = isinstance(e, RateLimitError) and i < len(order) - 1
                     if attempt == len(delays) or out_of_quota:  # rate-limited: another provider answers sooner
                         wait = _quota_wait(e) if isinstance(e, RateLimitError) else 0
@@ -1407,12 +1432,14 @@ class Brain:
             model=route.model, max_tokens=max_tokens, tools=tool_list, tool_choice="auto",
             messages=[system] + messages, **extra)
 
-    def _send_hedged(self, route: Route, backup: Route | None):
-        """Ask `route`; if it is still thinking after HEDGE_AFTER seconds, also ask `backup` and return whichever
-        answers first, as (route that answered, response). Raises the main route's error if both fail."""
+    def _send_hedged(self, route: Route, backups: list[Route]):
+        """Ask `route`; if it is still thinking after HEDGE_AFTER seconds, also ask the first of `backups`, and
+        return whichever answers first, as (route that answered, response). A backup that fails is rested and the
+        next one asked at once, and one more is asked every HEDGE_AGAIN seconds while nobody answers (HEDGE_MAX at
+        most), so a hung model can't hold the reply until its timeout. Raises the main route's error if all fail."""
         futures = {self._pool.submit(self._send, route): route}
-        asked_backup = backup is None
-        deadline = time.time() + HEDGE_AFTER
+        waiting = list(backups)[:HEDGE_MAX]
+        ask_next_at = time.time() + HEDGE_AFTER
         errors: dict[str, Exception] = {}
         while futures:
             if self.cancelled.is_set():
@@ -1425,10 +1452,15 @@ class Brain:
                     return r, f.result()
                 except Exception as e:
                     errors[r.label] = e
-            if not asked_backup and futures and time.time() >= deadline:
-                asked_backup = True
+                    if r is not route:
+                        _rest(r, e)
+                        ask_next_at = time.time()
+            main_running = any(r is route for r in futures.values())
+            if waiting and main_running and time.time() >= ask_next_at:
+                backup = waiting.pop(0)
                 log.info("%s is slow; also asking %s", route.label, backup.label)
                 futures[self._pool.submit(self._send, backup)] = backup
+                ask_next_at = time.time() + HEDGE_AGAIN
         raise errors.get(route.label) or next(iter(errors.values()))
 
     def _compact(self):
@@ -1462,6 +1494,32 @@ def _status_error(e: APIStatusError, model: str) -> str:
     if "model" in low and ("not found" in low or "not supported" in low):
         return f"The model '{model}' wasn't found. Fix JARVIS_MODEL in .env."
     return f"The API returned an error {e.status_code}: {detail[:200] or 'unknown'}"
+
+
+def _backups(later: list[Route], route: Route, needs_vision: bool) -> list[Route]:
+    """Routes to ask as well if `route` is slow, best first: other providers, then other models on the same one.
+    Never the local model (slower) or one whose few free requests are kept for real failures (Route.hedge)."""
+    now = time.time()
+    ok = [r for r in later if r.down_until <= now and not r.local and r.hedge and r.model != route.model
+          and (r.vision or not needs_vision)]
+    return [r for r in ok if r.client is not route.client] + [r for r in ok if r.client is route.client]
+
+
+def _rest(route: Route, e: Exception):
+    """Circuit breaker for a route that failed while asked as a backup (_call never sees that error)."""
+    if isinstance(e, RateLimitError):
+        wait = _quota_wait(e)
+        secs = min(max(wait, 5), 86400) if wait else 60
+    elif isinstance(e, InternalServerError):
+        secs = 30
+    elif isinstance(e, APIStatusError):  # 413: the request is too big for its free tier, and won't get smaller
+        secs = 3600 if e.status_code in (401, 403, 404) else 300 if e.status_code == 413 else 60
+    elif isinstance(e, APITimeoutError):
+        secs = 300
+    else:
+        secs = 60
+    route.down_until = max(route.down_until, time.time() + secs)
+    log.info("%s (asked as a backup) failed (%s); resting it %d s", route.label, type(e).__name__, secs)
 
 
 def _quota_wait(e: APIStatusError) -> float:
