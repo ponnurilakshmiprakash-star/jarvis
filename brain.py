@@ -68,7 +68,7 @@ PRIVATE_TOOLS = {"read_messages", "whatsapp_unread_chats", "whatsapp_read_chat",
                  "deadlines", "search_files", "rewrite_text", "expenses", "answer_for_me", "call_for_me",
                  "analyze_data", "broker", "leads", "stock_market", "paper_trade", "call_me",
                  "phone_task", "phone_open_app", "phone_screen", "phone_tap", "phone_type", "phone_swipe",
-                 "phone_button", "phone_open_url", "phone_look"}
+                 "phone_button", "phone_open_url", "phone_look", "phone_control"}
 # Read-only lookups: when the model asks for several at once, they run at the same time.
 PARALLEL_SAFE = {"get_weather", "get_news", "web_search", "read_webpage", "check_email", "read_email", "get_calendar",
                  "search_files", "find_files", "list_files", "read_file", "system_info", "read_messages",
@@ -163,6 +163,7 @@ _ACTION_CUES = {
     "call_me": r"call|ring|phone|wake",
     "phone_task": r"phone|mobile|cell|android|tecno|pova",
     "phone_open_app": r"phone|mobile|cell|android|tecno|pova",
+    "phone_control": r"phone|mobile|cell|android|tecno|pova",
     "marketing": r"write|post|caption|\bads?\b|copy|product|email|campaign|blog|script|reel|slogan|tagline|hashtag|"
                  r"plan|calendar|pitch|brand|business|research|market|folder",
     "leads": r"lead|client|customer|follow|crm|deal|pipeline|prospect|add|update|note|status|remove|draft|due",
@@ -182,6 +183,7 @@ UPLOAD_CUE = re.compile(r"\b(?:upload|autopilot|put\b.{0,40}?\b(?:on|to)\s+(?:yo
 ANSWER_ON_CUE = re.compile(r"\b(?:answer|repl|respond|handl|take|pick|manag|cover|attend|deal|look after|reply|"
                            r"message|text|chat|call|whatsapp|sms|stead|behalf)", re.I)
 CALL_CUE = re.compile(r"\b(?:call|ring|phone|dial)", re.I)
+UNLOCK_CUE = re.compile(r"\bunlock", re.I)  # the phone is unlocked only when the owner's own latest words say so
 ACTION_CUES = {name: re.compile(rf"\b(?:{cue})", re.I) for name, cue in _ACTION_CUES.items()}
 
 # All ~80 tool descriptions cost about 10k tokens a request: too much for Groq's free tier and the local model's
@@ -1022,6 +1024,7 @@ class Brain:
             tools.FAMILY_SAFE = self.guest   # strict safe search for them
         tag = {"routine": "[Scheduled routine] ", "guest": "[Not the owner's voice] ",
                "telegram": "[Owner, from their phone via Telegram] ",
+               "phone_app": "[Owner, from the JARVIS app on their phone] ",
                "follow_up": "[No wake word] "}.get(origin, "")
         now = _dt.datetime.now().strftime("%a %d %b %I:%M %p")
         while self._notes:  # instant shortcuts since the last request, in order
@@ -1047,7 +1050,7 @@ class Brain:
         return reply
 
     def _loop(self) -> str:
-        for _ in range(MAX_STEPS):
+        for _ in range(getattr(self, "max_steps", MAX_STEPS)):  # (a phone game gets more)
             if self.cancelled.is_set():
                 return self._stopped()
             self.on_status("thinking")
@@ -1123,7 +1126,7 @@ class Brain:
                 took = time.time() - started
                 self._used.append(call.function.name)
                 if call.function.name in PRIVATE_TOOLS:  # keep people's messages out of the log file
-                    shown_args = {k: (f"<{len(str(v))} chars>" if k == "text" else v) for k, v in args.items()}
+                    shown_args = {k: (f"<{len(str(v))} chars>" if _private_arg(k, v) else v) for k, v in args.items()}
                     shown_out = str(output)[:300].replace("\n", " | ") if call.function.name in (
                         "send_message", "make_call") else f"<{len(str(output))} chars>"
                     log.info("tool %s(%s) -> %s [%.1f s]", call.function.name, _short(shown_args), shown_out, took)
@@ -1302,6 +1305,19 @@ class Brain:
         for the owner and calling someone only happen when their latest words ask for it."""
         if name in tools.WORKER_ONLY and self.allowed_tools is None:
             return "Not available here: use phone_task for anything on the phone (describe the whole goal)."
+        if name == "phone_control" and str(args.get("action", "")).strip().lower() == "unlock":
+            said, _ = self._request_text()
+            said = re.sub(r"^\[[^\]]*\]\s*(?:\[[^\]]*\]\s*)?", "", said)
+            if self.origin not in ("user", "follow_up") or not UNLOCK_CUE.search(said):
+                return ("Not done: the phone is only unlocked when the owner asks for it themselves, by voice or typing "
+                        "at the laptop, in their latest message. Tell them the phone is locked.")
+            return None
+        if name == "phone_task":  # (a word or two overheard, e.g. a name, isn't a request to go through the phone)
+            said, before = self._request_text()
+            said = re.sub(r"^\[[^\]]*\]\s*(?:\[[^\]]*\]\s*)?", "", said)
+            if len(re.findall(r"\w+", said)) < 3 and not ACTION_CUES["phone_task"].search(str(before)):
+                return ("Not done: those few words don't clearly ask for something on the phone. Ask the owner what "
+                        "they'd like done, in one short sentence.")
         gate = None
         if name == "broker" and args.get("action") in ("place_order", "cancel_order"):
             gate = (TRADE_CUE, "routine", "Not done: real orders are placed or cancelled only when the owner asks for "
@@ -1582,6 +1598,17 @@ def _error_message(e: APIStatusError) -> str:
         if isinstance(err, str):
             return err
     return str(getattr(e, "message", "") or "")
+
+
+def _private_arg(key: str, value) -> bool:
+    """A private tool's argument that may hold someone's words or name: typed text, or a phone tap by what the
+    button says (a contact's name). Element refs like @e12 are kept, for debugging."""
+    if key == "text":
+        return True
+    if key in ("ref", "refs"):
+        items = value if isinstance(value, list) else [value]
+        return not all(re.fullmatch(r"@e\d+", str(v).strip()) for v in items)
+    return False
 
 
 def _short(d: dict) -> str:

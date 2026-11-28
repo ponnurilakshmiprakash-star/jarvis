@@ -59,6 +59,7 @@ import holodesk  # noqa: E402
 import market  # noqa: E402
 import shortcuts  # noqa: E402
 import phone  # noqa: E402
+import phone_app  # noqa: E402
 import marketing  # noqa: E402
 import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
 from memory import History, Memory  # noqa: E402
@@ -636,6 +637,10 @@ class JarvisApp:
                            on_say=lambda s: self.ui_q.put(("interim", s)))
         shortcuts.prepare()  # the Start menu's apps, for instant "open Discord"
         phone.ON_STEP = lambda t: self.ui_q.put(("tool", f"📱 {t}"))
+        # JARVIS on the phone: the app's page, reached from the phone through the debugging link
+        self.phone_app = phone_app.PhoneApp(submit=lambda text, origin: self.ui_q.put(("phone_request", (text, origin))))
+        if not phone.available() and not self.smoke and self.phone_app.start():
+            phone.keep_link(phone_app.PORT, on_alert=lambda t: self.ui_q.put(("info", t)))
 
     def _start_tray(self):
         try:
@@ -779,7 +784,7 @@ class JarvisApp:
                 job = self.jobs.get_nowait()
             except queue.Empty:
                 break
-            if job[1] in ("routine", "telegram"):
+            if job[1] in ("routine", "telegram") or job[1].startswith("phone_app"):
                 keep.append(job)
         self.work_gen += 1
         if self.busy and self.brain:
@@ -866,7 +871,7 @@ class JarvisApp:
             self.current_origin = origin
             try:
                 reply = self.brain.ask(text, origin=origin if origin in ("routine", "guest", "telegram", "follow_up")
-                                       else "user")
+                                       else "phone_app" if origin.startswith("phone_app") else "user")
             except Exception as e:  # never let the worker die
                 log.exception("brain failed")
                 reply = f"Something went wrong: {type(e).__name__}: {e}"
@@ -881,6 +886,8 @@ class JarvisApp:
         if self.current_origin == "telegram" and self.telegram.ready:  # asked from the phone: answer there
             answer = self.telegram.ask(msg + "\n\nReply yes or no.", 120)
             return bool(answer and is_yes(answer))
+        if self.current_origin.startswith("phone_app:"):  # asked in the phone app: Yes/No buttons there
+            return bool(self.phone_app.ask(self.current_origin.split(":", 1)[1], msg, "yesno", 120))
         done, answer = threading.Event(), [False]
 
         def finish(value: bool):
@@ -900,6 +907,8 @@ class JarvisApp:
         if self.current_origin == "telegram" and self.telegram.ready:  # asked from the phone: check there
             answer = self.telegram.ask(summary + "\nReply stop within 15 seconds to cancel (or 'send it' now).", 15)
             return answer is None or bool(GO_AHEAD.match(answer))
+        if self.current_origin.startswith("phone_app:"):  # asked in the phone app: a Stop button there
+            return self.phone_app.ask(self.current_origin.split(":", 1)[1], summary, "last_chance", 15) is not False
         done, answer = threading.Event(), [False]
 
         def finish(value: bool):
@@ -1042,7 +1051,18 @@ class JarvisApp:
         self.root.after(60, self.pump)
 
     def _on_event(self, kind, val):
-        if kind == "reply":
+        if kind == "phone_request":  # from the JARVIS app on the phone: the answer goes back there
+            text, origin = val
+            self.write("📱 YOU", text, "you")
+            self._queue_for_brain(text, origin)
+        elif kind == "reply" and val[1].startswith("phone_app:"):
+            reply, origin = val
+            self.state = "idle"
+            reply = "" if SILENT.match(reply or "") else reply
+            if reply:
+                self.write("JARVIS", reply, "jarvis")
+            self.phone_app.deliver(origin.split(":", 1)[1], reply)
+        elif kind == "reply":
             reply, origin = val
             self.state = "idle"
             self.desk.refresh()  # a routine, deadline or expense may have changed (only works while it's open)
@@ -1479,6 +1499,8 @@ class JarvisApp:
         file_index.INDEX.stop()
         clipboard_history.HISTORY.stop()
         phone.shutdown()  # mobile-mcp
+        if getattr(self, "phone_app", None) is not None:
+            self.phone_app.stop()
         self.focus.stop(quiet=True)
         self.routines.stop()
         if self.tray is not None:
@@ -1506,12 +1528,20 @@ def main():
     parser.add_argument("--smoke", type=float, default=0, help=argparse.SUPPRESS)  # self-test: run N seconds, no audio
     parser.add_argument("--quit", action="store_true", help="close the running JARVIS cleanly (e.g. to restart it)")
     parser.add_argument("--pair-phone", action="store_true", help="pair your Android phone (one time; see README)")
+    parser.add_argument("--set-phone-pin", action="store_true", help="save your phone's PIN so JARVIS can unlock it")
+    parser.add_argument("--phone-app", action="store_true", help="open the JARVIS app on your phone (to install it)")
     args = parser.parse_args()
     if args.quit:
         print("Asked JARVIS to quit." if send_to_running("quit") else "JARVIS isn't running.")
         return
     if args.pair_phone:
         phone.pair()
+        return
+    if args.set_phone_pin:
+        phone.set_pin()
+        return
+    if args.phone_app:
+        print(phone_app.open_on_phone())
         return
 
     server = claim_single_instance()

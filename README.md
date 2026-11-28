@@ -297,11 +297,42 @@ message from …" notices are sent to your phone. They say who wrote, not what. 
 screenshot" deliver files.
 
 ## Control your Android phone
-"Open Instagram on my phone", "turn on the hotspot on my phone", "on my phone, send 'on my way' to Mom on
-WhatsApp", "what's the last notification on my phone": JARVIS works the phone itself over Wi-Fi. A phone agent
-reads the screen as a list of buttons and text (and looks at a screenshot when that isn't enough), taps, types,
-scrolls and opens apps, checks each step worked, and tells you the result. The screen steps show in the window
-as 📱 lines; say "stop" to stop it. It knows your phone's apps by name (`data/phone_apps.json`, refreshed daily).
+"Open Instagram on my phone", "on my phone, send 'on my way' to Mom on WhatsApp", "what's the last notification on
+my phone", "play lo-fi music on YouTube on my phone": JARVIS works the phone itself over Wi-Fi. A phone agent reads
+the screen as a list of buttons and text (and looks at a screenshot when that isn't enough), taps, types, scrolls
+and opens apps, checks each step worked, and tells you the result. The screen steps show in the window as 📱 lines;
+say "stop" to stop it. It knows your phone's apps by name (`data/phone_apps.json`, refreshed daily).
+
+**Quick controls** happen at once, without reading the screen: "what's my phone's battery?", "turn on Bluetooth on
+my phone", "Do Not Disturb on my phone", "phone brightness 40", "phone volume 60", "put my phone on vibrate",
+"flashlight on", "auto-rotate off", "open my phone's display settings", **"lock my phone"** and **"unlock my
+phone"**, "pause the music on my phone" / "next song", "read my phone's notifications", "set an alarm on my phone
+for 6:30", "start a 10 minute timer on my phone", "send my phone's screen to the laptop", "copy the last photo from
+my phone" (or the last screenshot: both land in Pictures\JARVIS\Phone), and "send resume.pdf to my phone" (it goes
+to the phone's Download folder). Ring mode: phones that don't allow switching it directly (like TECNO's) get their
+Sound settings opened instead; Do Not Disturb always works. Wi-Fi and airplane mode are never switched (that would
+cut JARVIS off from the phone), and taps on those switches ask you first. JARVIS also tells you once when the
+phone's battery drops to 15% (and isn't charging), and when it's fully charged.
+
+**Ordering** food, shopping and rides: "order a medium Margherita from Domino's on Swiggy", "add a USB-C cable
+under 300 rupees to my Flipkart cart", "book a Rapido bike to the station". The agent searches, picks, fills the
+cart and checks the address, and stops at the final **Place order / Pay / Book** tap to ask you, saying the total
+it sees on the screen ("tap Place order in Swiggy (total on the screen: ₹349)?"): nothing is bought without your
+yes. Cash on delivery or a payment method saved in the app is fine; it never types card numbers, CVV, UPI PINs or
+one-time codes and never opens payment apps, so if paying needs those it tells you the order is ready for you.
+
+**Games**: "play chess against the computer on my phone", "play a game of Ludo", "play 2048". Turn-based games and
+puzzles work: the agent looks at a screenshot after every move (with a grid, so it can point at squares), thinks,
+and taps, for up to 150 steps. It plays against the computer, offline or friends you name, never ranked or online
+matches against strangers (a bot playing for you there is cheating and can get the account banned), and never
+spends money in a game. Fast real-time games (Free Fire, racing, runners) need reflexes a move every few seconds
+can't give: JARVIS can open them and work their menus, but not play a match.
+
+**Unlocking** needs the phone's PIN, saved once on the laptop: run `.venv\Scripts\python.exe jarvis.py
+--set-phone-pin` and type it (hidden). It's stored encrypted to your Windows account (`data/phone_pin.bin`), typed
+on the phone only when your own words at the laptop (voice or typing) say "unlock" — never from Telegram, the phone
+app, routines or other voices — and tried once (a wrong PIN isn't retried). It never goes to the AI or the log.
+Patterns and passwords aren't supported. Run the same command and leave it empty to remove the PIN.
 
 It uses Android's **Wireless debugging** and [mobile-mcp](https://github.com/mobile-next/mobile-mcp) (free,
 open source), both kept in `data/` (`data/android/platform-tools`, `data/mobile-mcp`). One-time setup:
@@ -313,10 +344,21 @@ open source), both kept in `data/` (`data/android/platform-tools`, `data/mobile-
    (it remembers the phone's address in `data/phone.json`; on phones that don't announce the port, like TECNO's,
    finding it takes about 20 seconds the first time).
 
-Rules: payment, banking, trading and crypto apps are off limits (you do those); taps on buttons that pay, delete,
-reset, sign out or block always ask you first, and send, post or call ask unless that's what you asked for. It
-never unlocks the phone or types a PIN, password or code: unlock it yourself. Only your voice can use it.
-`JARVIS_PHONE=off` turns it off.
+Rules: payment, banking, trading and crypto apps, and apps holding passwords, sign-in codes or ID documents
+(authenticators, DigiLocker, Aadhaar, PAN), are off limits: you do those. Taps on buttons that pay, delete, reset,
+sign out or block always ask you first (and paying, ordering or booking says the total), and send, post or call ask
+unless that's what you asked for. A phone task stops after 40 steps (150 for a game), runs one at a time, and a word
+or two overheard (a name, "listen") never starts one. Only your voice can use it. `JARVIS_PHONE=off` turns it off.
+
+### JARVIS on your phone
+A JARVIS app for the phone's home screen: tap the orb and talk (or type), and JARVIS answers on the phone in its
+own voice; yes/no questions and the "stop" countdown before a message is sent come up as buttons there. The laptop
+serves it on 127.0.0.1 only and the phone reaches it through the debugging link (`adb reverse`), so nothing is
+opened to the Wi-Fi, and a key (`data/phone_app_key.txt`) keeps other apps on the phone out. It works while the
+phone is on the same Wi-Fi as the running JARVIS; elsewhere, use the Telegram bot. To install it, run
+`.venv\Scripts\python.exe jarvis.py --phone-app` (it opens in Chrome on the phone), then ⋮ > **Add to Home
+screen**, and allow the microphone the first time. `JARVIS_PHONE_APP_PORT` changes its port (47660). There is no
+"Hey Jarvis" wake word on the phone: a web app can't listen in the background.
 
 ## JARVIS Cloud: works while the laptop is off
 A free script in your own Google account (Google Apps Script, `cloud/Code.gs`) that takes over your **same
@@ -468,7 +510,11 @@ and the conversation archive run locally.
 - **Expenses** stay in `data/expenses.json`. "Check my email for payments" sends the subject and first lines of
   recent bank/UPI alerts to the AI to read the amounts; nothing else is sent.
 - **Phone control**: while a phone task runs, the phone's screen (as text, or a screenshot when needed) goes to
-  the AI, like the laptop's screen does; the log keeps only sizes, and typed text shows only as its length.
+  the AI, like the laptop's screen does; the log keeps only sizes, and typed text and tapped names show only as
+  their length. Quick controls and unlocking read nothing from the screen; "read my phone's notifications" sends
+  their text to the AI when you ask, like reading messages does. Photos, screenshots and files moved between the
+  phone and the laptop go straight over the debugging link, never to the AI. The phone app's words go to JARVIS's
+  AI like spoken ones, and the phone's own speech recognition (Google's, in Chrome) hears them first.
 - **File search**: the index (`data/file_index.db`) stays on the laptop; when you search, the names and short
   matching snippets of the files found go to the AI so it can answer. **Rewriting** sends the selected text to the AI.
 - **Scanner, intruder alert, find my laptop**: the webcam is used only when you ask for a scan, when someone
@@ -568,7 +614,8 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `market.py` — prices, watchlist, price alerts, holdings, paper trading · `broker.py` — real orders through Upstox
 - `marketing.py` — content writer, brand profile, leads and follow-ups, market research · `sitebuilder.py` — websites
 - `callme.py` — JARVIS calls your phone (Telegram, via CallMeBot)
-- `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp) and its phone agent
+- `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp), its phone agent and quick controls
+- `phone_app.py` + `phone_app.html` — JARVIS on your phone (the home-screen app and its server)
 - `youtube_studio.py` — YouTube studio: research, original scripts, narration, stock footage, captions, thumbnail, private upload
 - `answering.py` — answering messages and calls for you, and calls JARVIS talks on
 - `analysis.py` — data analysis and charts · `background.py` — background research jobs
