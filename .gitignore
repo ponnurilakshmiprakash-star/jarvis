@@ -1,0 +1,15 @@
+# Secrets and personal data: never committed
+.env
+data/
+*.log
+
+# The privacy site is its own git repository (GitHub Pages)
+site/
+
+# Tools and caches
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.claude/
+*.tmp

@@ -1,0 +1,1480 @@
+"""JARVIS — a live, always-listening AI assistant that operates your Windows laptop.
+
+Run:
+  pythonw jarvis.py                     open the window
+  pythonw jarvis.py --background        start hidden in the system tray (this is what runs at Windows login)
+  pythonw jarvis.py --ask "open chrome" send a command to JARVIS (starts it if it isn't running)
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import os
+import queue
+import re
+import socket
+import sys
+import threading
+import time
+import tkinter as tk
+from ctypes import wintypes
+from pathlib import Path
+from tkinter import messagebox, scrolledtext, simpledialog
+
+if sys.stdout is None:  # pythonw has no console; some libraries still print
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+from dotenv import load_dotenv
+
+HERE = Path(__file__).resolve().parent
+ENV_FILE = HERE / ".env"
+load_dotenv(ENV_FILE)
+
+import messaging  # noqa: E402
+import safety  # noqa: E402  (after load_dotenv so .env settings are read)
+import settings  # noqa: E402
+import tools  # noqa: E402
+import voice  # noqa: E402
+import voiceid  # noqa: E402
+import telegram_bot  # noqa: E402
+import mail_calendar  # noqa: E402
+import focus  # noqa: E402
+import watchers  # noqa: E402
+import languages  # noqa: E402
+import presence  # noqa: E402
+import recorder  # noqa: E402
+import gestures  # noqa: E402
+import interpreter  # noqa: E402
+import wellbeing  # noqa: E402
+import clipboard_history  # noqa: E402
+import deadlines  # noqa: E402
+import briefing  # noqa: E402
+import security  # noqa: E402
+import file_index  # noqa: E402
+import cloud  # noqa: E402
+import answering  # noqa: E402
+import holodesk  # noqa: E402
+import market  # noqa: E402
+import marketing  # noqa: E402
+import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
+from memory import History, Memory  # noqa: E402
+from monitor import Monitor, in_quiet_hours  # noqa: E402
+from routines import Routines  # noqa: E402
+from settings import log  # noqa: E402
+
+BG, PANEL, GOLD, DIM, TEXT, STEEL, RED, ALERT = ("#05070d", "#0b0f17", "#ffb627", "#7a5212", "#f3e9d6",
+                                                 "#7dd3fc", "#f87171", "#ff8a3d")
+IPC_PORT = int(settings.env("JARVIS_PORT", "47653"))
+HOTKEY_TEXT = "Ctrl+Alt+J"
+DESK_HOTKEY_TEXT = "Ctrl+Alt+H"
+
+STOP_WORDS = re.compile(r"^\W*(stop|cancel|never\s*mind|shut up|be quiet|quiet|silence|enough|abort|stop it"
+                        r"|நிறுத்து|போதும்|रुको|बस|बस करो|बंद करो)\W*$", re.I)
+# Ends a voice conversation without asking the AI anything ("that's all", "no thanks", "thank you Jarvis", "bye").
+DISMISS = re.compile(
+    r"^\W*(?:(?:no|nope|nah|ok|okay|alright|thanks|thank you)[\s,.!]*)*"
+    r"(?:that'?s (?:all|it|enough)|that is all|nothing(?: else)?|no thanks?|no thank you|thanks?|thank you|bye|"
+    r"goodbye|good ?night|i'?m (?:done|good|fine)|all good|we'?re done|no|nope|nah|not now)"
+    r"(?:[\s,.!]+(?:jarvis|sir|bye|for now|that'?s all|thanks|thank you(?: so much)?|a lot))*\W*$", re.I)
+# Conversation mode (no wake word) ignores bits of talk that can't be a request: "so yeah", "you know", "I think that".
+FILLER = re.compile(r"^\W*(?:(?:so|yeah|yea|ya|um+|uh+|hmm+|mm+|ah+|oh+|er+|like|well|anyway|and|but|that|you know|"
+                    r"i mean|i think|i guess|okay so|actually|basically)\W*)+$", re.I)
+SILENT = re.compile(r"^\W*<?\s*silent\s*>?\W*$", re.I)  # the AI's way of saying "that wasn't meant for me"
+# "open the holo desk", "Jarvis, holo desk", "close the command centre": done at once, without asking the AI.
+# (Speech recognition often hears "holo" as "hollow", "halo" or "holla".)
+DESK_CMD = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:jarvis\W+)?(?:(?:please|can you|could you)\s+)?"
+    r"(?:(open|show|launch|start|bring up|pull up|activate|engage|turn on|switch on|close|hide|exit|shut|dismiss|"
+    r"turn off|switch off)(?:\s+up)?\s+)?(?:me\s+)?(?:the\s+|my\s+|your\s+)?"
+    r"(?:(?:holo|hollow|halo|holla|hola|hello)[\s-]?(?:desk|deck)|holodesk|holodeck|holographic desk|"
+    r"command (?:center|centre))"
+    r"(?:\s+(?:mode|now|please|jarvis|sir|up|down))*\W*$", re.I)
+_NO_WORDS = {"no", "nope", "nah", "don't", "dont", "not", "cancel", "stop", "negative", "abort", "wait", "never",
+             "இல்லை", "இல்ல", "வேண்டாம்", "நிறுத்து", "नहीं", "नही", "मत", "रुको"}
+# During the read-back of a message or call: these mean "go ahead now" (silence does too).
+GO_AHEAD = re.compile(r"^\W*(?:(?:yes|yeah|yep|ok|okay|sure)[\s,.!]*)?(?:send(?: it)?|go(?: ahead)?|do it|call(?: (?:him|her|them))?"
+                      r"|yes|yeah|yep|ok|okay|sure|correct|right)(?:[\s,.!]+(?:please|now|jarvis|sir))*\W*$", re.I)
+_YES_KEYS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "confirmed", "proceed", "affirmative",
+             "ahead", "ஆமா", "ஆம்", "சரி", "हाँ", "हां", "हा", "ठीक"}
+_YES_FILLER = _YES_KEYS | {"go", "do", "it", "please", "hey", "jarvis", "absolutely", "definitely", "that's", "fine",
+                           "right", "correct", "i", "confirm", "sir", "है", "जी", "பண்ணு", "செய்"}
+
+
+def _words(text: str) -> list[str]:
+    # Latin letters, plus Indian scripts (letters and their vowel signs) for Tamil/Hindi answers
+    return re.findall(r"[a-z']+|[ऀ-ൿ]+", (text or "").lower())
+
+
+def is_no(text: str) -> bool:
+    return any(w in _NO_WORDS for w in _words(text))
+
+
+def is_yes(text: str) -> bool:
+    """Only a short, purely affirmative answer counts, so background chatter can't approve anything."""
+    words = _words(text)
+    return (0 < len(words) <= 6 and not is_no(text) and all(w in _YES_FILLER for w in words)
+            and (any(w in _YES_KEYS for w in words) or " ".join(words) in ("do it", "go for it")))
+
+
+# ======================================================================================================
+# Windows plumbing: single instance, autostart, global hotkey, tray
+# ======================================================================================================
+def claim_single_instance() -> socket.socket | None:
+    """Bind a localhost port; if another JARVIS already holds it, return None."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind(("127.0.0.1", IPC_PORT))
+        s.listen(4)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def send_to_running(message: str) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=3) as c:
+            c.sendall(message.encode("utf-8"))
+        return True
+    except OSError:
+        return False
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_command() -> str:
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe")
+    return f'"{pyw if pyw.exists() else exe}" "{HERE / "jarvis.py"}" --background'
+
+
+STARTUP_TASK = "JARVIS (start at sign-in)"
+
+
+def set_autostart(on: bool) -> None:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if on:
+            winreg.SetValueEx(key, "JARVIS", 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(key, "JARVIS")
+            except FileNotFoundError:
+                pass
+    # Windows sometimes skips the Run entry at sign-in (seen 2026-11-28), so a logon task starts JARVIS too (a second
+    # start only tells the running one 'noop'). Follow the same setting; nothing happens if the task isn't there.
+    threading.Thread(target=_startup_task, args=(on,), name="startup-task", daemon=True).start()
+
+
+def _startup_task(on: bool) -> None:
+    import subprocess
+    try:
+        subprocess.run(["schtasks", "/Change", "/TN", STARTUP_TASK, "/ENABLE" if on else "/DISABLE"],
+                       capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("startup task update failed: %s", e)
+
+
+def hotkey_loop(on_press, on_desk=None) -> None:
+    """Ctrl+Alt+J anywhere in Windows -> talk to JARVIS (and interrupt it if it's speaking).
+    Ctrl+Alt+H -> open or close the holo desk."""
+    user32 = ctypes.windll.user32
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY = 0x1, 0x2, 0x4000, 0x0312
+    talk_ok = user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("J"))
+    if not talk_ok:
+        log.warning("couldn't register %s (another app may own it)", HOTKEY_TEXT)
+    desk_ok = on_desk is not None and user32.RegisterHotKey(None, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("H"))
+    if on_desk is not None and not desk_ok:
+        log.warning("couldn't register %s (another app may own it)", DESK_HOTKEY_TEXT)
+    if not (talk_ok or desk_ok):
+        return
+    msg = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        if msg.message == WM_HOTKEY:
+            (on_desk if msg.wParam == 2 and on_desk is not None else on_press)()
+
+
+def tray_image():
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((2, 2, 62, 62), outline=(255, 182, 39, 255), width=5)
+    d.ellipse((16, 16, 48, 48), outline=(255, 200, 90, 255), width=3)
+    d.ellipse((25, 25, 39, 39), fill=(255, 236, 180, 255))
+    return img
+
+
+class OrbRenderer:
+    """Renders the golden orb on a background thread so the window never stutters.
+
+    The UI thread sets `target` = (which, state, level) each tick -- "main", "overlay" or None (nothing visible,
+    so nothing is rendered and no CPU is spent) -- and collects finished frames with take().
+    """
+
+    def __init__(self, main_size: int, overlay_size: int):
+        import hud
+        self.orbs = {"main": hud.Orb(main_size), "overlay": hud.Orb(overlay_size, quality=0.7, seed=11)}
+        self.target: tuple[str, str, float] | None = None
+        self._frame = None
+        self._lock = threading.Lock()
+        threading.Thread(target=self._loop, name="orb", daemon=True).start()
+
+    def take(self):
+        with self._lock:
+            frame, self._frame = self._frame, None
+        return frame
+
+    def _loop(self):
+        while True:
+            target = self.target
+            if target is None:
+                time.sleep(0.15)
+                continue
+            start = time.time()
+            which, state, level = target
+            try:
+                img = self.orbs[which].render(state, level, transparent=which == "overlay")
+                with self._lock:
+                    self._frame = (which, img)
+            except Exception:
+                log.exception("orb render failed")
+                time.sleep(1)
+            fps = 18 if state == "idle" else 30  # calm and cheap when idle, fluid when active
+            time.sleep(max(0.005, 1 / fps - (time.time() - start)))
+
+
+# ======================================================================================================
+# The app
+# ======================================================================================================
+class JarvisApp:
+    def __init__(self, root: tk.Tk, server: socket.socket | None, background: bool, smoke: float = 0,
+                 first_command: str = ""):
+        self.root = root
+        self.smoke = smoke
+        self.ui_q: queue.Queue = queue.Queue()
+        self.jobs: queue.Queue = queue.Queue()
+        self.busy = False
+        self.state = "idle"
+        self.follow_up_pending = False
+        self.confirm_listen_pending = False
+        self.pending_confirm = None  # callable(bool) while a yes/no dialog is open
+        self.pending_last_chance = None  # callable(bool) while a message/call is read back before it happens
+        self.last_chance_listen = False
+        self.last_chance_id = 0
+        self.last_chance_deadline = 0.0
+        self.queued_messages: list = []  # new messages to announce once JARVIS is free
+        self.queued_info: list = []  # background "done" notices to say once JARVIS is free
+        self.work_gen = 0  # bumped when the owner's new request drops the task JARVIS was doing
+        self.confirm_dialog = None
+        self.confirm_id = 0
+        self.hidden_hint_shown = False
+        self.tray = None
+
+        first = settings.first_run()
+        self.cfg = settings.load()
+        if smoke:  # self-test: no sound, never open the microphone, don't touch settings or startup
+            self.cfg.update(speak=False, wake_word=False)
+            voice.MIC_OK = False
+        else:
+            settings.save(self.cfg)
+
+        # --- components ---
+        self.speaker = voice.Speaker()
+        self.speaker.enabled = self.cfg["speak"]
+        self.memory = Memory()
+        self.history = History()
+        self.routines = Routines(on_fire=lambda r, late: self.ui_q.put(("routine", (r, late))))
+        tools.MEMORY, tools.ROUTINES = self.memory, self.routines
+        safety.confirm = self.confirm_from_worker
+        messaging.LAST_CHANCE = self.last_chance_from_worker
+        messaging.MEMORY = self.memory
+        languages.apply_saved()  # listen in the language chosen last time
+        self.voice_id = voiceid.VoiceID()
+        voice.SPEAKER_CHECK = self.voice_id.check
+        tools.VOICE_ID = self.voice_id
+        if not smoke:
+            threading.Thread(target=self._prepare_voice_id, name="voice-id", daemon=True).start()
+        self.desk = holodesk.HoloDesk(self)  # serves nothing until it is first opened
+        tools.DESK = self.desk
+
+        self._build_ui()
+        self.brain = None
+        self.ensure_api_key()
+        threading.Thread(target=self._worker, name="brain", daemon=True).start()
+
+        self.ears = voice.Ears(on_wake=lambda: self.ui_q.put(("wake", None)),
+                               on_heard=lambda text, tag, speaker=None: self.ui_q.put(("heard", (text, tag, speaker))),
+                               on_error=lambda m: self.ui_q.put(("error", m)),
+                               is_speaking=lambda: self.speaker.busy,
+                               on_barge=lambda: self.ui_q.put(("barge", None)))
+        self.ears.set_wake(self.cfg["wake_word"])
+        self.monitor = Monitor(alert=lambda m, crit: self.ui_q.put(("alert", (m, crit))),
+                               probe_host=self.brain.base_url, on_network=self._network_changed)
+        self.brain.online = lambda: self.monitor.online
+        voice.IS_OFFLINE = self.brain.offline  # offline: local speech recognition and the built-in voice
+        self.monitor.start()
+        self.routines.start()
+        self.message_watcher = messaging.MessageWatcher(on_new=self._on_new_messages)
+        self.current_origin = ""  # where the request being worked on came from (typed, voice, telegram...)
+        self.telegram = telegram_bot.TelegramBot(on_command=lambda t: self.ui_q.put(("telegram", t)),
+                                                 on_status=lambda t: self.ui_q.put(("note", t)),
+                                                 transcribe=voice.transcribe)
+        tools.TELEGRAM = self.telegram
+        self.focus = focus.FocusMode(say=lambda t: self.ui_q.put(("focus_say", t)),
+                                     on_end=lambda: self.ui_q.put(("focus_end", None)))
+        self.focus_held: list = []  # messages that arrived during a focus session
+        tools.FOCUS = self.focus
+        self.watchers = watchers.Watchers(alert=lambda m: self.ui_q.put(("alert", (m, False))),
+                                          resolve=tools._resolve,
+                                          fetch_text=lambda url: tools.read_webpage(url, max_chars=20000))
+        tools.WATCHERS = self.watchers
+        self._last_gesture_note = 0.0
+        self.events_log: list[tuple[float, str, str]] = []  # (time, kind, text) of what happened, for "welcome back"
+        self.presence = presence.Presence(on_return=lambda s: self.ui_q.put(("welcome", s)),
+                                          on_lock=lambda: self.ui_q.put(("note", "🔒 Locked the PC: nobody was at it.")))
+        tools.PRESENCE = self.presence
+        tools.NOTIFY = lambda m: self.ui_q.put(("info", m))
+        self.recorder = recorder.Recorder(notify=tools.NOTIFY)
+        tools.RECORDER = self.recorder
+        self.gestures = gestures.Gestures(on_gesture=lambda a: self.ui_q.put(("gesture", a)))
+        tools.GESTURES = self.gestures
+        self.interpreter = interpreter.INTERPRETER
+        voice.TRANSCRIBERS["interpret"] = self.interpreter.transcribe  # hears several languages
+        self.interp_wait = False   # an interpreter recording is being recognised
+        self.translating = False   # ...or translated and spoken
+        self.wellbeing = wellbeing.Wellbeing(
+            say=lambda t: self.ui_q.put(("care", t)),
+            busy=lambda: self.focus.active or self.recorder.session is not None or self.interpreter.active)
+        tools.WELLBEING = self.wellbeing
+        self.deadlines = deadlines.DEADLINES
+        self.deadlines.say = lambda t: self.ui_q.put(("info", t))
+        self.calendar_alerts = mail_calendar.CalendarAlerts(alert=lambda m: self.ui_q.put(("alert", (m, False))))
+        tools.SPEAKER = self.speaker
+        self.proactive = briefing.Proactive(
+            say=lambda t: self.ui_q.put(("briefing", t)), idle_seconds=telegram_bot.idle_seconds,
+            locked=telegram_bot.screen_locked,
+            busy=lambda: self.focus.active or self.recorder.session is not None or self.interpreter.active)
+        tools.PROACTIVE = self.proactive
+        self.intruder = security.IntruderAlert(send_photo=lambda b, c: self.telegram.send_photo(b, c),
+                                               send_text=lambda t: self.telegram.send(t))
+        tools.INTRUDER = self.intruder
+        # answering mode: replies to messages and answers calls for the owner, only after they turn it on by voice
+        answering.AGENT = answering.Answerer(notify=lambda t: self.ui_q.put(("answered", t)),
+                                             idle_seconds=telegram_bot.idle_seconds,
+                                             on_call_change=lambda on: self.ui_q.put(("on_call", on)),
+                                             busy=lambda: (self.busy or self.ears.listening or self.speaker.busy
+                                                           or bool(self.pending_confirm or self.pending_last_chance)))
+        bg_jobs.JOBS = bg_jobs.Jobs(notify=lambda t: self.ui_q.put(("info", t)))
+        market.ALERT = lambda m: self.ui_q.put(("alert", (m, False)))     # price alerts
+        marketing.NOTIFY = lambda t: self.ui_q.put(("info", t))           # follow-ups due
+        self.on_call = False
+        if not smoke:
+            market.start()      # only checks prices while there are alerts
+            marketing.start()   # a nudge when lead follow-ups are due
+            answering.AGENT.start()
+            cloud.CLOUD.start()  # heartbeat to JARVIS Cloud (if set up), before Telegram takes the bot back
+            self.message_watcher.start()
+            self.telegram.start()
+            self.calendar_alerts.start()
+            self.presence.start()
+            self.recorder.recover()  # finish a recording that was cut short last time
+            self.gestures.start()  # only if the user turned gesture control on
+            self.wellbeing.start()  # screen time; eye breaks and posture only if turned on
+            clipboard_history.HISTORY.start()  # in memory only
+            self.deadlines.start()  # reminders; the daily email check only if turned on
+            self.proactive.start()  # morning briefing, two-hour break nudge
+            self.intruder.start()  # does nothing until the user turns it on
+            file_index.INDEX.start()  # file search by content (slowly, in the background)
+            try:  # the day's YouTube Shorts, made and uploaded by themselves (only if JARVIS_STUDIO_AUTOPILOT=on)
+                import youtube_studio
+                youtube_studio.AUTOPILOT.start()
+            except Exception:
+                log.exception("YouTube autopilot didn't start")
+
+        self._start_tray()
+        if not smoke:
+            threading.Thread(target=hotkey_loop, args=(lambda: self.ui_q.put(("hotkey", None)),
+                                                       lambda: self.ui_q.put(("desk_toggle", None))),
+                             name="hotkey", daemon=True).start()
+            try:
+                set_autostart(self.cfg["start_with_windows"])
+            except OSError as e:
+                log.warning("autostart update failed: %s", e)
+        if server:
+            threading.Thread(target=self._ipc_loop, args=(server,), name="ipc", daemon=True).start()
+
+        if background:
+            root.withdraw()
+        self.animate()
+        self.pump()
+        self.greet(first)
+        if first_command:
+            self.handle(first_command, "typed")
+        if smoke:
+            root.after(int(smoke * 1000), self.quit)
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self):
+        root = self.root
+        root.title("J.A.R.V.I.S.")
+        root.geometry("580x800")
+        root.configure(bg=BG)
+        root.minsize(440, 600)
+        root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        root.bind("<Escape>", lambda e: self.stop_all())
+        root.report_callback_exception = lambda *a: log.error("Tk callback error", exc_info=a)
+
+        from PIL import Image, ImageTk
+        scale = max(1.0, root.winfo_fpixels("1i") / 96)
+        self.orb_size = int(min(420, max(260, 300 * scale)))
+        overlay_size = int(self.orb_size * 0.62)
+        blank = Image.new("RGB", (self.orb_size, self.orb_size), (5, 7, 13))
+        self.orb_photo = ImageTk.PhotoImage(blank)
+        self.overlay_photo = ImageTk.PhotoImage(Image.new("RGB", (overlay_size, overlay_size), (0, 0, 0)))
+        self.renderer = OrbRenderer(self.orb_size, overlay_size)
+
+        tk.Label(root, text="J . A . R . V . I . S", fg=GOLD, bg=BG, font=("Consolas", 18, "bold")).pack(pady=(12, 0))
+        self.status_lbl = tk.Label(root, text="ONLINE", fg=DIM, bg=BG, font=("Consolas", 10))
+        self.status_lbl.pack()
+
+        self.orb_label = tk.Label(root, image=self.orb_photo, bg=BG, bd=0, cursor="hand2")
+        self.orb_label.pack(pady=4)
+        self.orb_label.bind("<Button-1>", lambda e: self.talk())
+
+        # Bottom rows are packed first (side=bottom) so they stay visible however small the window gets.
+        self.hint = tk.Label(root, text="", fg="#6b5a3a", bg=BG, font=("Segoe UI", 8))
+        self.hint.pack(side="bottom", pady=(4, 8))
+        opts = tk.Frame(root, bg=BG)
+        opts.pack(side="bottom", fill="x", padx=14)
+        bar = tk.Frame(root, bg=BG)
+        bar.pack(side="bottom", fill="x", padx=14, pady=10)
+
+        self.log = scrolledtext.ScrolledText(root, bg=PANEL, fg=TEXT, insertbackground=GOLD, relief="flat",
+                                             font=("Segoe UI", 10), wrap="word", padx=10, pady=8, state="disabled",
+                                             height=8)
+        self.log.pack(fill="both", expand=True, padx=14)
+        self.log.tag_config("you", foreground=STEEL, font=("Segoe UI", 10, "bold"))
+        self.log.tag_config("jarvis", foreground=GOLD, font=("Segoe UI", 10, "bold"))
+        self.log.tag_config("tool", foreground="#6b7280", font=("Consolas", 9))
+        self.log.tag_config("alert", foreground=ALERT)
+        self.log.tag_config("err", foreground=RED)
+
+        self._build_overlay(overlay_size)
+
+        self.entry = tk.Entry(bar, bg=PANEL, fg=TEXT, insertbackground=GOLD, relief="flat", font=("Segoe UI", 11))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=8)
+        self.entry.bind("<Return>", lambda e: self.submit_text())
+        self.entry.focus_set()
+        self._btn(bar, "➤", self.submit_text).pack(side="left", padx=(6, 0))
+        self._btn(bar, "🎤", self.talk).pack(side="left", padx=(6, 0))
+        self._btn(bar, "■", self.stop_all).pack(side="left", padx=(6, 0))
+
+        self.vars = {}
+        for key, label in (("wake_word", "Wake word"), ("speak", "Speak replies"),
+                           ("start_with_windows", "Start with Windows")):
+            var = tk.BooleanVar(value=self.cfg[key])
+            self.vars[key] = var
+            tk.Checkbutton(opts, text=label, variable=var, command=lambda k=key: self.set_option(k),
+                           bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG, activeforeground=GOLD,
+                           font=("Segoe UI", 9)).pack(side="left")
+        self._btn(opts, "New chat", self.new_chat, small=True).pack(side="right")
+        self._btn(opts, "Routines", self.show_routines, small=True).pack(side="right", padx=(0, 6))
+        self._btn(opts, "Holo desk", self.open_desk, small=True).pack(side="right", padx=(0, 6))
+
+    def _build_overlay(self, size: int):
+        """A frameless, see-through golden orb that floats over the desktop while JARVIS works in the tray."""
+        ov = tk.Toplevel(self.root, bg="#000000")
+        ov.overrideredirect(True)
+        ov.attributes("-topmost", True)
+        ov.attributes("-transparentcolor", "#000000")
+        self.overlay_orb = tk.Label(ov, image=self.overlay_photo, bg="#000000", bd=0, cursor="hand2")
+        self.overlay_orb.pack()
+        self.caption = tk.Label(ov, text="", fg=GOLD, bg=PANEL, font=("Segoe UI", 10), wraplength=320,
+                                justify="center", padx=10, pady=6)
+        for w in (self.overlay_orb, self.caption):
+            w.bind("<Button-1>", lambda e: self.show_window())
+        ov.withdraw()
+        self.overlay = ov
+        self.overlay_visible = False
+        self.overlay_idle_since = 0.0
+        self.overlay_size = size
+
+    def set_caption(self, text: str):
+        text = " ".join((text or "").split())
+        self.caption.config(text=text[:180] + ("…" if len(text) > 180 else ""))
+        if text:
+            self.caption.pack(pady=(4, 0))
+        else:
+            self.caption.pack_forget()
+        if getattr(self, "overlay_visible", False):
+            self._place_overlay()  # keep it anchored above the taskbar as the caption grows
+
+    def _place_overlay(self):
+        self.overlay.update_idletasks()
+        w = max(self.overlay.winfo_reqwidth(), self.overlay_size)
+        h = self.overlay.winfo_reqheight()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.overlay.geometry(f"+{sw - w - 28}+{sh - h - 70}")
+
+    def _update_overlay(self, shown: str):
+        """Show the floating orb when JARVIS is active while its window is hidden; hide it a moment after."""
+        main_visible = self.root.winfo_viewable()
+        active = shown != "idle" or self.pending_confirm is not None
+        now = time.time()
+        if active:
+            self.overlay_idle_since = now
+        want = not main_visible and (active or now - self.overlay_idle_since < 4.0)
+        if want and not self.overlay_visible:
+            self.overlay.deiconify()
+            self.overlay.attributes("-topmost", True)  # before placing: re-asserting topmost resets the position
+            self._place_overlay()
+            self.overlay_visible = True
+        elif not want and self.overlay_visible:
+            self.overlay.withdraw()
+            self.overlay_visible = False
+            self.set_caption("")
+
+    def _btn(self, parent, text, cmd, small=False):
+        return tk.Button(parent, text=text, command=cmd, bg=PANEL, fg=GOLD, activebackground=DIM,
+                         activeforeground=TEXT, relief="flat", font=("Segoe UI", 9 if small else 12),
+                         padx=8 if small else 12, pady=2 if small else 4, cursor="hand2")
+
+    def write(self, who: str, text: str, tag: str):
+        self.desk.note(who, text, tag)  # the holo desk's conversation panel (memory only)
+        self.log.configure(state="normal")
+        if who:
+            self.log.insert("end", f"{who}  ", tag)
+            self.log.insert("end", text + "\n\n")
+        else:
+            self.log.insert("end", text + "\n", tag)
+        self.log.configure(state="disabled")
+        self.log.see("end")
+
+    def say(self, text: str):
+        self.write("JARVIS", text, "jarvis")
+        self.set_caption(text)
+        self.speaker.say(text)
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.after(300, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
+    def hide_window(self):
+        self.root.withdraw()
+        if not self.hidden_hint_shown:
+            self.hidden_hint_shown = True
+            self.notify(f"Still here in the tray. Say \"Hey Jarvis\" or press {HOTKEY_TEXT}.")
+
+    def notify(self, message: str, title: str = "J.A.R.V.I.S."):
+        try:
+            if self.tray is not None:
+                self.tray.notify(message[:250], title)
+        except Exception:
+            log.exception("tray notification failed")
+
+    # ------------------------------------------------------------------ setup
+    def _prepare_voice_id(self):
+        """Get the voice ID model, and learn the owner's voice from their voice check recordings if it can."""
+        if voiceid.MODE == "off" or not voiceid.download_model() or self.voice_id.active:
+            return
+        added = self.voice_id.enroll_files(voiceid.voice_check_recordings())
+        if added:
+            log.info("voice ID: learnt the owner's voice from %d voice check recordings", added)
+        if not self.voice_id.active:
+            log.info("voice ID: owner's voice not known yet (say 'learn my voice')")
+
+    def _network_changed(self, up: bool) -> str | None:
+        """The internet dropped or came back (monitor thread). Offline: load the local brain and the offline
+        speech recognition now, so the next command doesn't wait for them."""
+        if not up:
+            voice.prewarm_offline_stt()
+        return self.brain.network_changed(up)
+
+    def ensure_api_key(self):
+        has_key = any(os.environ.get(k) for k in ("JARVIS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"))
+        if not has_key:
+            self.root.deiconify()
+            key = simpledialog.askstring(
+                "Google Gemini API key",
+                "Paste your free Google Gemini API key.\n"
+                "Get one at https://aistudio.google.com/apikey (no credit card).\n"
+                "It will be saved in .env next to jarvis.py.",
+                parent=self.root, show="*")
+            if not key:
+                messagebox.showerror("JARVIS", "An API key is required. Add JARVIS_API_KEY to .env and restart.")
+                self.root.destroy()
+                raise SystemExit
+            key = key.strip()
+            with open(ENV_FILE, "a", encoding="utf-8") as f:
+                f.write(f"\nJARVIS_API_KEY={key}\n")
+            os.environ["JARVIS_API_KEY"] = key
+        from brain import Brain
+        self.brain = Brain(memory=self.memory, history=self.history, routines=self.routines,
+                           on_status=lambda s: self.ui_q.put(("state", s)),
+                           on_tool=lambda t: self.ui_q.put(("tool", t)),
+                           on_say=lambda s: self.ui_q.put(("interim", s)))
+
+    def _start_tray(self):
+        try:
+            import pystray
+        except ImportError:
+            log.warning("pystray missing: no tray icon")
+            return
+        post = lambda kind: (lambda: self.ui_q.put((kind, None)))  # noqa: E731
+        menu = pystray.Menu(
+            pystray.MenuItem("Show JARVIS", post("show"), default=True),
+            pystray.MenuItem(f"Talk now ({HOTKEY_TEXT})", post("hotkey")),
+            pystray.MenuItem(f"Holo desk ({DESK_HOTKEY_TEXT})", post("desk")),
+            pystray.MenuItem("Stop", post("stop")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Wake word", post("toggle_wake_word"), checked=lambda item: self.cfg["wake_word"]),
+            pystray.MenuItem("Speak replies", post("toggle_speak"), checked=lambda item: self.cfg["speak"]),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit JARVIS", post("quit")),
+        )
+        self.tray = pystray.Icon("JARVIS", tray_image(), "J.A.R.V.I.S.", menu)
+        threading.Thread(target=self.tray.run, name="tray", daemon=True).start()
+
+    def _ipc_loop(self, server: socket.socket):
+        while True:
+            try:
+                conn, _ = server.accept()
+                with conn:
+                    conn.settimeout(3)
+                    data = conn.recv(65536).decode("utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if data == "show":
+                self.ui_q.put(("show", None))
+            elif data == "desk":
+                self.ui_q.put(("desk", None))
+            elif data.startswith("ask:"):
+                self.ui_q.put(("ask", data[4:]))
+            elif data == "mic:pause":  # voice_check.py borrows the microphone
+                self.ears.set_wake(False)
+            elif data == "mic:resume":
+                self.ears.set_wake(self.cfg["wake_word"])
+
+    def greet(self, first: bool):
+        hour = time.localtime().tm_hour
+        part = "morning" if hour < 12 else "afternoon" if hour < 17 else "evening"
+        name = f", {settings.ADDRESS}" if settings.ADDRESS else ""
+        for f in [] if name else self.memory.facts:
+            m = re.search(r"(?:call(?:ed)?|address(?:ed)?(?: as)?|name is)\s+['\"]?([A-Z][\w.]*(?:\s[A-Z][\w.]*)?)", f["text"])
+            if m:
+                name = ", " + m.group(1)
+                break
+        if not self.smoke:
+            voice.sound("startup")
+        if not first and not self.smoke and self.proactive.due():  # first start of the morning: the briefing
+            self.proactive.mark_done()
+            threading.Thread(target=lambda: self.ui_q.put(("briefing", briefing.compose())), name="briefing",
+                             daemon=True).start()
+            return
+        line = f"Good {part}{name}. All systems online."
+        if first:
+            line += " Say 'Hey Jarvis' whenever you need me, or press Control Alt J."
+        self.say(line)
+
+    def _update_hint(self):
+        self._hint_engine = self.ears.engine
+        engine = {"openwakeword": "offline wake word", "speech": "online wake word", "loading": "loading…"}.get(
+            self.ears.engine, "no microphone")
+        self.hint.config(text=f"Say \"Hey Jarvis\" ({engine}) · {HOTKEY_TEXT} to talk · Esc to stop · "
+                              f"permissions: {safety.MODE}")
+
+    # ------------------------------------------------------------------ input
+    def submit_text(self):
+        text = self.entry.get().strip()
+        if text:
+            self.entry.delete(0, "end")
+            self.handle(text, "typed")
+
+    def handle(self, text: str, origin: str):
+        """origin: typed | voice | guest (a voice that isn't the owner's) | routine | telegram"""
+        if origin != "routine":
+            self.write({"guest": "GUEST", "telegram": "📱 YOU"}.get(origin, "YOU"), text, "you")
+            self.set_caption(f"“{text}”")
+            if origin != "telegram":  # from the phone: don't cut off what JARVIS is saying in the room
+                self.speaker.stop()
+        if STOP_WORDS.match(text):
+            self.stop_all()
+            return
+        desk = DESK_CMD.match(text) if origin != "guest" else None  # (not for voices that aren't the owner's)
+        if desk:  # at once, without the AI, and without dropping the task JARVIS is doing
+            verb = (desk.group(1) or "").lower()
+            reply = self.desk.close() if verb in ("close", "hide", "exit", "shut", "dismiss", "turn off",
+                                                  "switch off") else self.desk.open()
+            if reply == "Holo desk online." and settings.ADDRESS:
+                reply = f"Holo desk online, {settings.ADDRESS}."
+            if origin == "telegram":
+                self.write("JARVIS", reply, "jarvis")
+                threading.Thread(target=self.telegram.send, args=(reply,), daemon=True).start()
+            else:
+                self.say(reply)
+            return
+        later = []
+        if ((self.busy or not self.jobs.empty()) and origin in ("voice", "follow_up", "typed")
+                and not (self.pending_confirm or self.pending_last_chance)):  # (a yes/no question is answered first)
+            # the owner's own words come first: drop what JARVIS was in the middle of and do this instead
+            later = self._drop_current_work()
+            self.write("", "  ■ dropped what I was doing; on this now.", "tool")
+        elif self.busy or not self.jobs.empty():
+            self.write("", "  … queued; I'll do that right after the current task (Esc or 'stop' cancels).", "tool")
+        voice.prewarm()
+        self.jobs.put((text, origin))
+        for job in later:  # scheduled routines and requests from the phone still happen, after this one
+            self.jobs.put(job)
+
+    def _drop_current_work(self) -> list:
+        """Stop the task in progress (its answer is thrown away) and anything queued from the room. Returns the
+        queued routines and phone requests, to run after the owner's new request."""
+        keep = []
+        while True:
+            try:
+                job = self.jobs.get_nowait()
+            except queue.Empty:
+                break
+            if job[1] in ("routine", "telegram"):
+                keep.append(job)
+        self.work_gen += 1
+        if self.busy and self.brain:
+            self.brain.cancel()
+        log.info("dropped the current task for a new request")
+        return keep
+
+    def talk(self):
+        """Mic button / hotkey: interrupt speech and listen for one command."""
+        if self.ears.engine == "none":
+            self.write("", "Microphone support isn't installed — run setup.bat again.", "err")
+            return
+        self.speaker.stop()
+        voice.chime()
+        self.ears.listen_now(7.0, "command")
+
+    def stop_all(self):
+        self.speaker.stop()
+        self.ears.cancel()
+        if self.interpreter.active:
+            self.write("", f"  {self.interpreter.stop()}", "tool")
+            self.interp_wait = self.translating = False
+        self.follow_up_pending = False
+        if self.pending_last_chance:
+            self.pending_last_chance(False)  # don't send / don't call
+        while not self.jobs.empty():
+            try:
+                self.jobs.get_nowait()
+            except queue.Empty:
+                break
+        if self.busy and self.brain:
+            self.brain.cancel()
+            self.write("", "  ■ stopping…", "tool")
+
+    def new_chat(self):
+        if self.busy:
+            return
+        self.brain.reset()
+        self.desk.clear()
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+        self.say("Fresh start. What do you need?")
+
+    def show_routines(self):
+        self.write("", self.routines.list_text(), "tool")
+        self.write("", "", "tool")
+
+    def open_desk(self):
+        """The holo desk: a full-screen command centre in its own window (see holodesk.py)."""
+        result = self.desk.open()
+        if result.startswith("I couldn't"):
+            self.write("", f"  {result}", "err")
+
+    def set_option(self, key: str, value: bool | None = None):
+        if value is None:
+            value = self.vars[key].get()
+        self.cfg[key] = value
+        self.vars[key].set(value)
+        if not self.smoke:
+            settings.save(self.cfg)
+        if key == "wake_word":
+            self.ears.set_wake(value)
+            self.write("", "  Wake word on: say \"Hey Jarvis …\" anytime." if value else "  Wake word off.", "tool")
+        elif key == "speak":
+            self.speaker.enabled = value
+            if not value:
+                self.speaker.stop()
+        elif key == "start_with_windows" and not self.smoke:
+            try:
+                set_autostart(value)
+            except OSError as e:
+                self.write("", f"Couldn't change startup setting: {e}", "err")
+        if self.tray is not None:
+            self.tray.update_menu()
+
+    # ------------------------------------------------------------------ worker
+    def _worker(self):
+        while True:
+            text, origin = self.jobs.get()
+            gen = self.work_gen
+            self.busy = True
+            self.current_origin = origin
+            try:
+                reply = self.brain.ask(text, origin=origin if origin in ("routine", "guest", "telegram", "follow_up")
+                                       else "user")
+            except Exception as e:  # never let the worker die
+                log.exception("brain failed")
+                reply = f"Something went wrong: {type(e).__name__}: {e}"
+            self.busy = False
+            self.current_origin = ""
+            if gen != self.work_gen:  # the owner asked for something else meanwhile: this answer is dropped
+                continue
+            self.ui_q.put(("reply", (reply, origin)))
+
+    # ------------------------------------------------------------------ confirmations (from the worker)
+    def confirm_from_worker(self, msg: str) -> bool:
+        if self.current_origin == "telegram" and self.telegram.ready:  # asked from the phone: answer there
+            answer = self.telegram.ask(msg + "\n\nReply yes or no.", 120)
+            return bool(answer and is_yes(answer))
+        done, answer = threading.Event(), [False]
+
+        def finish(value: bool):
+            if done.is_set():
+                return
+            answer[0] = value
+            done.set()
+            self.ui_q.put(("confirm_done", None))
+
+        self.ui_q.put(("confirm", (msg, finish)))
+        if not done.wait(120):
+            finish(False)
+        return answer[0]
+
+    def last_chance_from_worker(self, summary: str) -> bool:
+        """Before a message is sent or a call placed: read it back, then go ahead unless the user says stop."""
+        if self.current_origin == "telegram" and self.telegram.ready:  # asked from the phone: check there
+            answer = self.telegram.ask(summary + "\nReply stop within 15 seconds to cancel (or 'send it' now).", 15)
+            return answer is None or bool(GO_AHEAD.match(answer))
+        done, answer = threading.Event(), [False]
+
+        def finish(value: bool):
+            if done.is_set():
+                return
+            answer[0] = value
+            done.set()
+            self.ui_q.put(("last_chance_done", value))
+
+        self.ui_q.put(("last_chance", (summary, finish)))
+        if not done.wait(60):
+            finish(False)
+        return answer[0]
+
+    def _answer_last_chance(self, text: str | None, tag: str, speaker: str | None = None):
+        finish = self.pending_last_chance
+        if not text:
+            if tag.startswith("lastchance:"):
+                finish(True)  # nobody objected
+            else:
+                self.last_chance_listen = True  # a noise interrupted the read-back: listen once more
+            return
+        if GO_AHEAD.match(text):
+            self.write("YOU", text, "you")
+            finish(True)
+        else:  # "stop", "no", "wait"... or a change ("make it 9 instead"): don't do it, and handle what was said
+            finish(False)
+            if STOP_WORDS.match(text) or is_no(text):
+                self.write("YOU", text, "you")
+            else:
+                self.handle(text, "guest" if speaker == "guest" else "voice")
+
+    def _open_confirm(self, msg: str, finish):
+        self.show_window()
+        dlg = tk.Toplevel(self.root, bg=PANEL)
+        dlg.title("JARVIS needs a yes")
+        dlg.attributes("-topmost", True)
+        dlg.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        tk.Label(dlg, text=msg, bg=PANEL, fg=TEXT, font=("Segoe UI", 10), justify="left", wraplength=520,
+                 padx=16, pady=14).pack()
+        row = tk.Frame(dlg, bg=PANEL)
+        row.pack(pady=(0, 14))
+        tk.Button(row, text="Yes, do it", command=lambda: finish(True), bg=DIM, fg=TEXT, relief="flat",
+                  font=("Segoe UI", 10, "bold"), padx=14).pack(side="left", padx=6)
+        tk.Button(row, text="No", command=lambda: finish(False), bg=BG, fg=TEXT, relief="flat",
+                  font=("Segoe UI", 10), padx=14).pack(side="left", padx=6)
+        self.confirm_dialog = dlg
+        self.pending_confirm = finish
+        self.confirm_id += 1
+        why = re.search(r"because (.+?)\. Go ahead", msg, re.S)
+        self.speaker.stop()
+        self.say(f"I need a yes before I do this, because {why.group(1) if why else 'it can’t be undone'}. "
+                 "Shall I go ahead?")
+        self.confirm_listen_pending = True
+
+    def _close_confirm(self):
+        if self.confirm_dialog is not None:
+            try:
+                self.confirm_dialog.destroy()
+            except tk.TclError:
+                pass
+        self.confirm_dialog = None
+        self.pending_confirm = None
+        if (self.ears.recording_tag or "").startswith("confirm:"):
+            self.ears.cancel()  # stop recording an answer nobody needs any more
+        self.confirm_listen_pending = False
+
+    # ------------------------------------------------------------------ event pump (UI thread)
+    def pump(self):
+        try:
+            while True:
+                kind, val = self.ui_q.get_nowait()
+                self._on_event(kind, val)
+        except queue.Empty:
+            pass
+        except Exception:
+            log.exception("UI event failed")
+
+        if not self.speaker.busy:
+            if self.pending_last_chance:
+                if self.last_chance_listen and not self.ears.listening:
+                    self.last_chance_listen = False
+                    if self.ears.engine == "none":  # no microphone: Esc / the stop button can still cancel
+                        self.last_chance_deadline = time.time() + 3
+                    else:
+                        self.ears.listen_now(3.5, f"lastchance:{self.last_chance_id}")
+                elif self.last_chance_deadline and time.time() > self.last_chance_deadline:
+                    self.last_chance_deadline = 0.0
+                    self.pending_last_chance(True)
+            elif self.confirm_listen_pending and self.pending_confirm:
+                self.confirm_listen_pending = False
+                self.ears.listen_now(8.0, f"confirm:{self.confirm_id}")
+            elif self.queued_messages and not self.busy and not self.ears.listening and not self.pending_confirm:
+                msgs, self.queued_messages = self.queued_messages, []
+                self.announce_messages(msgs)
+            elif (self.queued_info and not self.busy and not self.ears.listening and not self.pending_confirm
+                  and not self.on_call):
+                infos, self.queued_info = self.queued_info, []
+                if self.cfg["speak"] and not in_quiet_hours():
+                    self.speaker.say(" ".join(infos[-3:]))
+            elif (self.interpreter.active and not self.busy and self.jobs.empty() and not self.ears.listening
+                  and not self.interp_wait and not self.translating and not self.pending_confirm):
+                self.follow_up_pending = False
+                if self.interpreter.idle():
+                    self.interpreter.stop()
+                    self.say("I've stopped interpreting: nobody has spoken for a while.")
+                else:
+                    self.interp_wait = True
+                    self.ears.listen_now(30.0, "interpret")
+            elif self.follow_up_pending and not self.busy and self.jobs.empty():
+                self.follow_up_pending = False  # conversation mode: listen for the next command, no wake word
+                voice.chime()
+                self.ears.listen_now(8.0, "follow_up")
+                voice.prewarm()
+
+        if self.ears.listening:
+            shown = "listening"
+        elif self.busy:
+            shown = self.state if self.state in ("thinking", "working", "retrying") else "thinking"
+        elif self.speaker.busy:
+            shown = "speaking"
+        else:
+            shown = "idle"
+        self.shown_state = shown
+        if getattr(self, "_hint_engine", None) != self.ears.engine:
+            self._update_hint()
+        label = {"idle": "ONLINE", "thinking": "THINKING…", "working": "EXECUTING…", "listening": "LISTENING…",
+                 "speaking": "SPEAKING", "retrying": "SWITCHING BRAINS…"}
+        text, modes = label.get(shown, shown.upper()), self._modes()
+        self.status_lbl.config(text=f"{text}   ·   {modes}" if modes else text,
+                               fg=GOLD if shown != "idle" or modes else DIM)
+        self._update_overlay(shown)
+        level = self.ears.level
+        if self.root.winfo_viewable():
+            self.renderer.target = ("main", shown, level)
+        elif self.overlay_visible:
+            self.renderer.target = ("overlay", shown, level)
+        else:
+            self.renderer.target = None  # nothing on screen: don't spend CPU drawing
+        self.root.after(60, self.pump)
+
+    def _on_event(self, kind, val):
+        if kind == "reply":
+            reply, origin = val
+            self.state = "idle"
+            self.desk.refresh()  # a routine, deadline or expense may have changed (only works while it's open)
+            if origin == "follow_up" and SILENT.match(reply or ""):
+                log.info("conversation mode: the words weren't meant for JARVIS; stayed quiet")
+                self.write("", "  (that didn't sound meant for me, so I stayed quiet)", "tool")
+                return
+            if origin != "telegram":  # HUD sound: done after an action, a low tone when it didn't work
+                if getattr(self.brain, "last_failed", False):
+                    voice.sound("error")
+                elif getattr(self.brain, "_used", None):
+                    voice.sound("done")
+            if origin == "telegram":  # answer on the phone, not out loud in an empty room
+                self.write("JARVIS", reply, "jarvis")
+                threading.Thread(target=self.telegram.send, args=(reply,), daemon=True).start()
+                return
+            self.say(reply)
+            if origin == "routine":
+                self.telegram.alert(f"⏰ {reply}")
+            if origin in ("voice", "follow_up") and self.cfg["follow_up"]:  # keep the conversation going
+                self.follow_up_pending = True
+            if origin == "routine" or (not self.root.winfo_viewable() and not self.cfg["speak"]):
+                self.notify(reply)
+        elif kind == "interim":
+            self.say(val)
+        elif kind == "tool":
+            self.write("", f"  ⚙ {val}", "tool")
+        elif kind == "state":
+            self.state = val
+        elif kind == "wake":
+            self.speaker.stop()
+            voice.chime()
+            voice.prewarm()  # open the voice connection now, so the answer can be spoken without delay
+        elif kind == "barge":  # the user talked over JARVIS: go quiet and listen (it is already recording)
+            self.speaker.stop()
+            voice.prewarm()
+            self.follow_up_pending = False
+        elif kind == "heard":
+            text, tag, speaker = (*val, None)[:3]
+            if tag == "interpret":
+                self._interpret(text)
+                return
+            if speaker == "echo":  # talking over JARVIS turned out to be its own voice: carry on speaking
+                self.write("", "  (that was my own voice coming back; carrying on)", "tool")
+                if not self.speaker.resume_cut() and tag == "follow_up":
+                    self.follow_up_pending = True
+                return
+            log.info("heard (%s%s): %s", tag, f", {speaker}" if speaker else "", text)
+            guest = speaker == "guest"
+            if guest and text and (self.pending_confirm or self.pending_last_chance) \
+                    and (is_yes(text) or GO_AHEAD.match(text)):
+                self.write("", "  (that wasn't my owner's voice, so it doesn't count as a yes)", "tool")
+                return
+            if tag.startswith("lastchance:") and tag != f"lastchance:{self.last_chance_id}":
+                return  # a late answer about a message that was already sent or cancelled
+            if self.pending_last_chance and not tag.startswith("confirm:"):
+                self._answer_last_chance(text, tag, speaker)
+                return
+            if tag.startswith("lastchance:"):
+                return
+            if tag.startswith("confirm:") and tag != f"confirm:{self.confirm_id}":
+                return  # a late answer meant for an earlier question
+            if self.pending_confirm:
+                if text and is_no(text):
+                    self.write("YOU", text, "you")
+                    self.pending_confirm(False)
+                elif text and is_yes(text):
+                    self.write("YOU", text, "you")
+                    self.pending_confirm(True)
+                elif text or tag.startswith("confirm:"):
+                    self.write("", "  (I need a clear \"yes\" or \"no\" — or use the buttons)", "tool")
+                return
+            if tag.startswith("confirm:"):
+                return
+            if not text:
+                if tag == "command":
+                    self.write("", "  (didn't catch that)", "tool")
+                elif tag == "follow_up":
+                    self.write("", "  (listening ended: say \"Hey Jarvis\" when you need me)", "tool")
+                return
+            if tag == "follow_up" and DISMISS.match(text):
+                self.write("YOU", text, "you")
+                self.say(f"Very good{', ' + settings.ADDRESS if settings.ADDRESS else ''}.")
+                return
+            if tag == "follow_up" and FILLER.match(text):
+                log.info("conversation mode: ignored filler")
+                self.write("", "  (sounded like room talk; say \"Hey Jarvis\" when you need me)", "tool")
+                return
+            if tag == "follow_up" and guest:
+                log.info("conversation mode: ignored a voice that isn't the owner's")
+                self.write("", "  (that didn't sound like my owner, so I left it; say \"Hey Jarvis\" to ask me)",
+                           "tool")
+                return
+            if guest and voiceid.MODE == "strict" and not STOP_WORDS.match(text):
+                self.write("GUEST", text, "you")
+                self.say("Sorry, I only take orders from my owner.")
+                return
+            self.handle(text, "guest" if guest else "follow_up" if tag == "follow_up" else "voice")
+        elif kind == "hotkey":
+            self.talk()
+        elif kind == "routine":
+            routine, late = val
+            note = f" (this was due {late} minutes ago)" if late >= 2 else ""
+            if routine["kind"] == "reminder":
+                self._log_event("reminder", routine["text"])
+                self.say(f"Reminder{', ' + settings.ADDRESS if settings.ADDRESS else ''}: {routine['text']}{note}")
+                self.telegram.alert(f"⏰ Reminder: {routine['text']}")
+                self.notify(routine["text"], "⏰ JARVIS reminder")
+            else:
+                self.write("", f"  ⏰ routine #{routine['id']}: {routine['text']}{note}", "tool")
+                self.jobs.put((routine["text"], "routine"))
+        elif kind == "alert":
+            message, critical = val
+            self._log_event("alert", message)
+            self.write("", f"  ⚠ {message}", "alert")
+            self.telegram.alert(f"⚠ {message}")
+            self.notify(message, "JARVIS alert")
+            if critical or not in_quiet_hours():
+                self.speaker.say(message)
+        elif kind == "info":  # something JARVIS finished in the background (notes written, sign-in done...)
+            self._log_event("alert", val)
+            self.write("", f"  ✓ {val}", "alert")
+            self.telegram.alert(f"✓ {val}")
+            self.notify(val, "JARVIS")
+            if self.cfg["speak"] and not in_quiet_hours():
+                if (self.busy or self.ears.listening or self.on_call or self.pending_confirm
+                        or self.pending_last_chance):
+                    self.queued_info.append(val)  # less important than what's going on: say it once JARVIS is free
+                else:
+                    self.speaker.say(val)
+        elif kind == "gesture":
+            self.on_gesture(val)
+        elif kind == "briefing":  # morning briefing / break nudge (JARVIS speaking first)
+            self.write("JARVIS", val, "jarvis")
+            if self.cfg["speak"] and not in_quiet_hours() and not self.ears.listening:
+                self.speaker.say(val)
+            else:
+                self.notify(val, "JARVIS")
+        elif kind == "care":  # eye break / posture reminder
+            self.write("", f"  🌿 {val}", "alert")
+            if self.cfg["speak"] and not self.ears.listening:
+                self.speaker.say(val)
+            else:
+                self.notify(val, "JARVIS")
+        elif kind == "interpreted":
+            self.translating = False
+            if val and self.interpreter.active:
+                src, dst, said, translation = val
+                self.write("", f"  🗣 ({src.title()}) {said}", "you")
+                self.write("", f"  ⇄ ({dst.title()}) {translation}", "jarvis")
+                self.speaker.say(translation, voice=self.interpreter.voice_for(dst))
+        elif kind == "last_chance":
+            summary, finish = val
+            self.pending_last_chance = finish
+            self.last_chance_id += 1
+            self.last_chance_listen = True
+            self.last_chance_deadline = 0.0
+            self.speaker.stop()
+            self.say(summary + ("" if summary.endswith((".", "!", "?")) else ".") + " Say stop to cancel.")
+        elif kind == "last_chance_done":
+            self.pending_last_chance = None
+            self.last_chance_listen = False
+            self.last_chance_deadline = 0.0
+            if (self.ears.recording_tag or "").startswith("lastchance:"):
+                self.ears.cancel()
+            if val is False:
+                self.speaker.stop()
+        elif kind == "messages":
+            for m in val:
+                self._log_event("call" if m["call"] else "message", f"{m['sender']} on {m['app']}")
+                log.info("new %s message (%s)", m["app"], "call" if m["call"] else "group" if m["group"]
+                         else f"direct, {m.get('kind', '?')}")
+                if m["call"]:
+                    self.telegram.alert(f"📞 {m['sender']} is calling you on {m['app']}")
+                elif not m["group"] or messaging.ANNOUNCE == "all":  # who wrote, not what: that stays here
+                    self.telegram.alert(f"💬 New {m['app']} message from {m['sender']}")
+            if self.on_call or (answering.AGENT is not None and answering.AGENT.call is not None):
+                val = [m for m in val if not m["call"]]  # JARVIS is answering that call: no announcement
+                if not val:
+                    return
+            answer_state = answering.state()
+            if answer_state["messages"]:  # JARVIS replies to these itself: not read out in the room
+                val = [m for m in val if m["call"] or not answering.eligible(m, answer_state)]
+                if not val:
+                    return
+            if self.focus.active:  # hold messages until the session ends; calls still come through
+                self.focus_held.extend(m for m in val if not m["call"])
+                val = [m for m in val if m["call"]]
+                if not val:
+                    return
+            if self.busy or self.ears.listening or self.pending_confirm or self.pending_last_chance:
+                self.queued_messages.extend(val)  # say it when JARVIS is free
+            else:
+                self.announce_messages(val)
+        elif kind == "answered":  # answering mode replied to someone or handled a call
+            self.write("", f"  🤖 {val}", "alert")
+            self.telegram.alert(val, force=True)
+            self.notify(val[:250], "JARVIS answered for you")
+        elif kind == "on_call":  # JARVIS is talking on a call: keep its own ears and room voice out of it
+            self.on_call = bool(val)
+            if val:
+                self.speaker.stop()
+                self.speaker.enabled = False
+                self.ears.set_wake(False)
+                self.write("", "  📞 On a call for you. Say nothing near the laptop; I'll report when it ends.", "alert")
+            else:
+                self.speaker.enabled = self.cfg["speak"]
+                self.ears.set_wake(self.cfg["wake_word"])
+        elif kind == "confirm":
+            self._open_confirm(*val)
+        elif kind == "confirm_done":
+            self._close_confirm()
+        elif kind == "error":
+            self.write("", val, "err")
+        elif kind == "note":
+            self.write("", f"  {val}", "alert")
+            self.notify(val)
+        elif kind == "telegram":
+            self.handle(val, "telegram")
+        elif kind == "welcome":
+            self.welcome_back(val)
+        elif kind == "focus_say":
+            self.write("", f"  🎯 {val}", "alert")
+            self.speaker.say(val)
+        elif kind == "focus_end":
+            held, self.focus_held = self.focus_held, []
+            if held:
+                who: dict[str, int] = {}
+                for m in held:
+                    key = f"{m['sender']} on {m['app']}"
+                    who[key] = who.get(key, 0) + 1
+                parts = [f"{n} from {k}" if n > 1 else k for k, n in list(who.items())[:4]]
+                more = f" and {len(who) - 4} more" if len(who) > 4 else ""
+                line = (f"While you were focusing, {len(held)} message{'s' if len(held) > 1 else ''} came in: "
+                        f"{', '.join(parts)}{more}.")
+                self.write("", f"  ✉ {line}", "alert")
+                self.speaker.say(line)
+        elif kind == "show":
+            self.show_window()
+        elif kind == "ask":
+            self.handle(val, "typed")
+        elif kind == "stop":
+            self.stop_all()
+        elif kind == "toggle_wake_word":
+            self.set_option("wake_word", not self.cfg["wake_word"])
+        elif kind == "toggle_speak":
+            self.set_option("speak", not self.cfg["speak"])
+        elif kind == "desk":
+            self.open_desk()
+        elif kind == "desk_toggle":
+            if self.desk.viewers:
+                self.desk.close()
+            else:
+                self.open_desk()
+        elif kind == "call":  # something the holo desk asked to run on the UI thread (e.g. a new chat)
+            if callable(val):
+                val()
+        elif kind == "quit":
+            self.quit()
+
+    def _interpret(self, heard: str | None):
+        """A sentence heard while the interpreter is on ('<language>|<text>'): translate it and say it."""
+        self.interp_wait = False
+        if not heard or not self.interpreter.active:
+            return
+        log.info("interpreter: heard %d chars", len(heard))
+        said = heard.partition("|")[2]
+        if interpreter.STOP.match(said):
+            self.write("YOU", said, "you")
+            self.say(self.interpreter.stop().replace("Interpreter off", "Interpreter off,"
+                                                     + (f" {settings.ADDRESS}" if settings.ADDRESS else "")))
+            return
+        self.translating = True
+
+        def work():
+            try:
+                result = self.interpreter.translate(heard)
+            except Exception as e:
+                log.warning("interpreter: translation failed: %s", e)
+                result = None
+                self.ui_q.put(("error", "  (couldn't translate that: no AI model answered)"))
+            self.ui_q.put(("interpreted", result))
+        threading.Thread(target=work, name="interpreter", daemon=True).start()
+
+    def on_gesture(self, action: str):
+        """A hand gesture seen through the webcam (gestures.py). Never answers a confirmation."""
+        import pyautogui
+        label = {"wake": "☝ listening", "palm": "✋ stop / pause", "volume_up": "👍 volume up",
+                 "volume_down": "👎 volume down", "next": "✌ next track", "previous": "🤟 previous track",
+                 "swipe_left": "👋 previous", "swipe_right": "👋 next"}.get(action, action)
+        if action == "wake":
+            if not self.ears.listening:
+                self.talk()
+        elif action == "palm":
+            if self.speaker.busy or self.busy or self.ears.listening:
+                self.stop_all()
+                label = "✋ stop"
+            else:
+                tools.media_control("play_pause")
+        elif action in ("volume_up", "volume_down"):
+            pyautogui.press(action.replace("_", ""), presses=2)
+        elif action in ("next", "previous"):
+            tools.media_control(action)
+        elif action in ("swipe_left", "swipe_right"):
+            pyautogui.press("right" if action == "swipe_right" else "left")
+        if action not in ("volume_up", "volume_down") or self._last_gesture_note < time.time() - 3:
+            self.write("", f"  {label}", "tool")
+            self._last_gesture_note = time.time()
+
+    def _modes(self) -> str:
+        """Ongoing things shown beside the status: recording, interpreter, gestures..."""
+        parts = []
+        rec = self.recorder
+        if rec.session:
+            s = int(rec.session.seconds)
+            parts.append(f"● REC {s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600
+                         else f"● REC {s // 60:02d}:{s % 60:02d}")
+        elif rec.writing:
+            parts.append("WRITING NOTES…")
+        if self.gestures.enabled:
+            parts.append("✋ GESTURES")
+        if self.interpreter.active:
+            a, b = self.interpreter.pair
+            parts.append(f"⇄ {a.upper()} – {b.upper()}")
+        return "   ·   ".join(parts)
+
+    def _on_new_messages(self, msgs: list):
+        """From the message watcher's thread: answering mode first (so it can pick up a call at once), then the HUD."""
+        if answering.AGENT is not None:
+            try:
+                answering.AGENT.on_messages(msgs)
+            except Exception:
+                log.exception("answering: couldn't take new messages")
+        self.ui_q.put(("messages", msgs))
+
+    def _log_event(self, kind: str, text: str):
+        now = time.time()
+        self.events_log = [e for e in self.events_log if now - e[0] < 24 * 3600][-200:] + [(now, kind, text)]
+
+    def welcome_back(self, away_seconds: float):
+        """The user is back at the laptop: greet them and sum up what they missed (names, not message text)."""
+        since = time.time() - away_seconds
+        missed = [e for e in self.events_log if e[0] >= since]
+        address = f", {settings.ADDRESS}" if settings.ADDRESS else ""
+        parts = []
+        msgs = [t for _, k, t in missed if k == "message"]
+        if msgs:
+            who: dict[str, int] = {}
+            for t in msgs:
+                who[t] = who.get(t, 0) + 1
+            names = [f"{n} from {k}" if n > 1 else k for k, n in list(who.items())[:3]]
+            parts.append(f"{len(msgs)} message{'s' if len(msgs) > 1 else ''} ({', '.join(names)}"
+                         f"{' and others' if len(who) > 3 else ''})")
+        calls = [t for _, k, t in missed if k == "call"]
+        if calls:
+            parts.append(f"{len(calls)} call{'s' if len(calls) > 1 else ''} ({', '.join(dict.fromkeys(calls))})")
+        reminders = [t for _, k, t in missed if k == "reminder"]
+        if reminders:
+            parts.append(f"a reminder: {reminders[-1]}" if len(reminders) == 1 else f"{len(reminders)} reminders")
+        alerts = [t for _, k, t in missed if k == "alert"]
+        if alerts:
+            parts.append(f"{len(alerts)} alert{'s' if len(alerts) > 1 else ''}, the latest: {alerts[-1]}")
+        line = f"Welcome back{address}." + (f" While you were away: {'; '.join(parts)}." if parts else "")
+        self.write("", f"  👋 {line}", "alert")
+        if self.cfg["speak"] and not in_quiet_hours():
+            self.speaker.say(line)
+
+    def announce_messages(self, msgs: list):
+        line = messaging.announcement(msgs)
+        if not line:
+            return
+        self.write("", f"  ✉ {line}", "alert")
+        if in_quiet_hours() or not self.cfg["speak"]:
+            return
+        self.speaker.say(line)
+        if self.cfg["follow_up"] and not any(m["call"] for m in msgs):
+            self.follow_up_pending = True  # listen for a reply ("tell her I'm on my way"), no wake word needed
+
+    # ------------------------------------------------------------------ HUD
+    def animate(self):
+        """Show the newest frame the orb renderer finished (it draws on its own thread)."""
+        frame = self.renderer.take()
+        if frame:
+            which, img = frame
+            try:
+                (self.orb_photo if which == "main" else self.overlay_photo).paste(img)
+            except Exception:
+                log.exception("orb paste failed")
+        self.root.after(30, self.animate)
+
+    # ------------------------------------------------------------------ shutdown
+    def quit(self):
+        log.info("quitting")
+        self.speaker.stop()
+        self.desk.stop()  # closes open desk windows
+        if answering.AGENT is not None:
+            answering.AGENT.stop()
+        if bg_jobs.JOBS is not None:
+            bg_jobs.JOBS.stop()
+        self.monitor.stop()
+        self.message_watcher.stop()
+        self.telegram.stop()
+        self.calendar_alerts.stop()
+        self.watchers.stop()
+        self.presence.stop()
+        self.recorder.quit()  # the audio so far is kept and written up next time
+        self.gestures.stop()
+        self.wellbeing.stop()
+        self.deadlines.stop()
+        self.proactive.stop()
+        self.intruder.stop()
+        if not self.smoke:
+            cloud.CLOUD.stop()  # tells JARVIS Cloud to take over Telegram now
+        file_index.INDEX.stop()
+        clipboard_history.HISTORY.stop()
+        self.focus.stop(quiet=True)
+        self.routines.stop()
+        if self.tray is not None:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        try:
+            self.root.destroy()
+        finally:
+            logging_shutdown()
+            os._exit(0)  # audio/tray threads block on native calls; end the process cleanly
+
+
+def logging_shutdown():
+    import logging
+    logging.shutdown()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="J.A.R.V.I.S. desktop assistant")
+    parser.add_argument("--background", action="store_true", help="start hidden in the system tray")
+    parser.add_argument("--ask", default="", help="send a command to JARVIS")
+    parser.add_argument("--desk", action="store_true", help="open the holo desk (starting JARVIS if needed)")
+    parser.add_argument("--smoke", type=float, default=0, help=argparse.SUPPRESS)  # self-test: run N seconds, no audio
+    args = parser.parse_args()
+
+    server = claim_single_instance()
+    if server is None and not args.smoke:
+        send_to_running(f"ask:{args.ask}" if args.ask else "desk" if args.desk
+                        else ("show" if not args.background else "noop"))
+        return
+
+    sys.excepthook = lambda *a: log.critical("unhandled error", exc_info=a)
+    threading.excepthook = lambda a: log.critical("unhandled thread error in %s", a.thread,
+                                                  exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    log.info("JARVIS starting (background=%s, permissions=%s)", args.background, safety.MODE)
+    root = tk.Tk()
+    try:
+        root.iconphoto(True, tk.PhotoImage(data=_icon_png()))
+    except Exception:
+        pass
+    app = JarvisApp(root, server, background=args.background or args.desk, smoke=args.smoke, first_command=args.ask)
+    if args.desk:  # started for the holo desk: JARVIS waits in the tray and the desk opens
+        root.after(600, app.open_desk)
+    root.mainloop()
+
+
+def _icon_png() -> bytes:
+    import base64
+    import io
+    buf = io.BytesIO()
+    tray_image().save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue())
+
+
+if __name__ == "__main__":
+    main()

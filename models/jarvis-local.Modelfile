@@ -1,0 +1,9 @@
+# JARVIS's offline brain: Qwen 3.5 4B with a context window big enough for JARVIS's tools and a conversation.
+# Made by setup.bat:  ollama create jarvis-local -f models\jarvis-local.Modelfile
+FROM qwen3.5:4b
+PARAMETER num_ctx 16384
+# Qwen's recommended settings for answering without thinking
+PARAMETER temperature 0.7
+PARAMETER top_p 0.8
+PARAMETER top_k 20
+PARAMETER presence_penalty 1.5
