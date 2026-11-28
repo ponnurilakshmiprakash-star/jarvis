@@ -408,7 +408,7 @@ def _omniroute_cmd() -> list[str] | None:
     """node + OmniRoute's own entry script, as npm installed it."""
     node = shutil.which("node")
     script = Path(os.path.expandvars(r"%APPDATA%\npm\node_modules\omniroute\bin\omniroute.mjs"))
-    return [node, str(script), "serve"] if node and script.exists() else None
+    return [node, str(script), "serve", "--no-open", "--no-tray"] if node and script.exists() else None
 
 
 def helper_env(extra: dict | None = None) -> dict:
