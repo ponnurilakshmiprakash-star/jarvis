@@ -125,7 +125,36 @@ class ScreenMapTests(unittest.TestCase):
         out = phone.phone_tap(ref="@e1")
         self.assertIn("Tapped “Test chat”", out)
         self.assertIn("Screen now:", out)
-        self.assertEqual(self.calls("mobile_click_on_screen_at_coordinates")[0].kwargs, {"ref": "@e1"})
+        # the middle of the element the AI saw (mobile-mcp renumbers its refs as the screen changes)
+        self.assertEqual(self.calls("mobile_click_on_screen_at_coordinates")[0].kwargs, {"x": 540, "y": 160})
+
+    def test_tapping_by_the_text_on_the_button(self):
+        phone.screen_map()
+        self.assertIn("Tapped “Test chat”", phone.phone_tap(ref="test chat"))
+        self.assertIn("nothing on the phone's screen now says 'Archive'", phone.phone_tap(ref="Archive"))
+        with mock.patch.object(phone, "_last_map", {**phone._last_map, "@e6": "Test chat"}):
+            self.assertIn("several elements say 'Test chat' (@e1, @e6)", phone.phone_tap(ref="Test chat"))
+        self.assertEqual(len(self.calls("mobile_click_on_screen_at_coordinates")), 1)
+
+    def test_a_phone_task_stops_after_too_many_actions(self):
+        phone.screen_map()
+        with mock.patch.object(phone, "_worker", object()), mock.patch.object(phone, "_actions", 0), \
+                mock.patch.object(phone, "MAX_ACTIONS", 3):
+            outs = [phone.phone_tap(ref="@e1") for _ in range(4)]
+        self.assertTrue(all("Tapped" in o for o in outs[:3]))
+        self.assertIn("too many steps", outs[3])
+        self.assertEqual(len(self.calls("mobile_click_on_screen_at_coordinates")), 3)
+
+    def test_several_keys_in_one_step(self):
+        phone.screen_map()
+        out = phone.phone_tap(refs=["@e1", "@e2"])
+        self.assertIn("Tapped “Test chat”, “Message”.", out)
+        self.assertEqual([c.kwargs for c in self.calls("mobile_click_on_screen_at_coordinates")],
+                         [{"x": 540, "y": 160}, {"x": 450, "y": 2060}])
+        with mock.patch("safety.allow", return_value=False):  # one risky key: nothing is tapped
+            self.assertIn("said no", phone.phone_tap(refs=["@e1", "@e3"]))
+        self.assertIn("@e99", phone.phone_tap(refs=["@e1", "@e99"]))
+        self.assertEqual(len(self.calls("mobile_click_on_screen_at_coordinates")), 2)
 
     def test_an_old_or_made_up_ref_is_refused(self):
         phone.screen_map()
@@ -150,6 +179,13 @@ class ScreenMapTests(unittest.TestCase):
             self.assertIn("said no", phone.phone_tap(ref="@e4"))
             self.assertIn("said no", phone.phone_tap(x=950, y=2050))  # the Send button, by its position
             self.assertEqual(allow.call_count, 2)
+
+    def test_a_calculators_delete_key_is_just_a_backspace(self):
+        phone.screen_map()
+        with mock.patch.object(phone, "foreground_package", return_value="com.transsion.calculator"), \
+                mock.patch("safety.allow", return_value=False) as allow:
+            self.assertIn("Tapped", phone.phone_tap(ref="@e4"))
+            allow.assert_not_called()
 
     def test_message_text_that_mentions_sending_is_not_a_button(self):
         phone.screen_map()
@@ -176,6 +212,15 @@ class ScreenMapTests(unittest.TestCase):
 
 
 class PhoneStateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name) / "phone.json"
+        for p in (mock.patch.object(phone, "STATE_FILE", self.state), mock.patch.object(phone, "_serial", ""),
+                  mock.patch.object(phone, "open_ports", return_value=[])):
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_a_locked_phone_is_never_unlocked_by_jarvis(self):
         with mock.patch.object(phone, "screen_state", return_value="locked"):
             self.assertIn("locked", phone.ready_screen())
@@ -188,26 +233,58 @@ class PhoneStateTests(unittest.TestCase):
         shell.assert_called_once_with("input", "keyevent", "KEYCODE_WAKEUP")
 
     def test_connecting_explains_what_the_owner_must_do(self):
-        with mock.patch.object(phone, "_serial", ""), \
-                mock.patch.object(phone, "adb", side_effect=lambda *a, **k: "List of devices attached\n"):
+        with mock.patch.object(phone, "adb", side_effect=lambda *a, **k: "List of devices attached\n"):
             with self.assertRaises(phone.PhoneError) as e:
                 phone.connect()
         self.assertIn("Wireless debugging", str(e.exception))
 
-    def test_wireless_debugging_is_found_by_itself(self):
-        state = {"connected": False}
+    @staticmethod
+    def fake_adb(listening: str, mdns: bool = False, connected: list | None = None):
+        """adb as a phone listening on `listening` (IP:port) would answer it."""
+        connected = connected if connected is not None else []
 
-        def fake_adb(*args, **kw):
+        def run(*args, **kw):
             if args[:2] == ("mdns", "services"):
-                return "List of discovered mdns services\nadb-ABC123\t_adb-tls-connect._tcp\t192.168.1.20:41234\n"
+                return "List of discovered mdns services\n" + (
+                    f"adb-ABC123\t_adb-tls-connect._tcp\t{listening}\n" if mdns else "")
             if args[0] == "connect":
-                state["connected"] = True
-                return "connected to 192.168.1.20:41234"
+                if args[1] == listening:
+                    connected.append(listening)
+                    return f"connected to {listening}"
+                return f"failed to connect to {args[1]}"
             if args[0] == "devices":
-                return "List of devices attached\n" + ("192.168.1.20:41234\tdevice\n" if state["connected"] else "")
+                return "List of devices attached\n" + "".join(f"{s}\tdevice\n" for s in connected)
             return ""
-        with mock.patch.object(phone, "_serial", ""), mock.patch.object(phone, "adb", side_effect=fake_adb):
+        return run
+
+    def test_wireless_debugging_is_found_by_itself(self):
+        with mock.patch.object(phone, "adb", side_effect=self.fake_adb("192.168.1.20:41234", mdns=True)):
             self.assertEqual(phone.connect(), "192.168.1.20:41234")
+        self.assertEqual(phone._remembered(), "192.168.1.20:41234")
+
+    def test_the_last_address_is_tried_when_the_phone_doesnt_announce_it(self):
+        self.state.write_text('{"address": "192.168.1.20:41234"}')
+        with mock.patch.object(phone, "adb", side_effect=self.fake_adb("192.168.1.20:41234")):
+            self.assertEqual(phone.connect(), "192.168.1.20:41234")
+        phone.open_ports.assert_not_called()
+
+    def test_a_new_port_after_a_restart_is_found(self):
+        self.state.write_text('{"address": "192.168.1.20:41234"}')
+        with mock.patch.object(phone, "adb", side_effect=self.fake_adb("192.168.1.20:39001")), \
+                mock.patch.object(phone, "open_ports", return_value=[33000, 39001]) as ports:
+            self.assertEqual(phone.connect(), "192.168.1.20:39001")
+        ports.assert_called_once_with("192.168.1.20")
+        self.assertEqual(phone._remembered(), "192.168.1.20:39001")
+
+    def test_a_stale_wifi_link_is_dropped(self):
+        calls = []
+
+        def fake(*args, **kw):
+            calls.append(args)
+            return "List of devices attached\n192.168.1.20:41234\toffline\n" if args[0] == "devices" else ""
+        with mock.patch.object(phone, "adb", side_effect=fake), self.assertRaises(phone.PhoneError):
+            phone.connect()
+        self.assertIn(("disconnect", "192.168.1.20:41234"), calls)
 
     def test_unavailable_phone_control_says_why(self):
         with mock.patch.object(phone, "ENABLED", False):

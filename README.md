@@ -306,9 +306,12 @@ as 📱 lines; say "stop" to stop it. It knows your phone's apps by name (`data/
 It uses Android's **Wireless debugging** and [mobile-mcp](https://github.com/mobile-next/mobile-mcp) (free,
 open source), both kept in `data/` (`data/android/platform-tools`, `data/mobile-mcp`). One-time setup:
 1. On the phone: Settings > About phone > tap **Build number** 7 times (turns on Developer options).
-2. Settings > System > Developer options > turn on **Wireless debugging** (same Wi-Fi as the laptop) > **Pair
-   device with pairing code**. Run `data\android\platform-tools\adb.exe pair <IP:port shown>` and type the code.
-3. That's it: JARVIS finds the phone on the Wi-Fi by itself, even after a reboot (Wireless debugging must be on).
+2. Settings > System > Developer options > turn on **Wireless debugging** (same Wi-Fi as the laptop).
+3. Run `.venv\Scripts\python.exe jarvis.py --pair-phone`, tap **Pair device with pairing code** on the phone and
+   type the code it shows (each pairing box has a new code: use the one that's open).
+4. That's it. After the phone restarts, turn Wireless debugging on again: JARVIS finds its new port by itself
+   (it remembers the phone's address in `data/phone.json`; on phones that don't announce the port, like TECNO's,
+   finding it takes about 20 seconds the first time).
 
 Rules: payment, banking, trading and crypto apps are off limits (you do those); taps on buttons that pay, delete,
 reset, sign out or block always ask you first, and send, post or call ask unless that's what you asked for. It

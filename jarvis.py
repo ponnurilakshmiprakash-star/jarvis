@@ -1505,9 +1505,13 @@ def main():
     parser.add_argument("--desk", action="store_true", help="open the holo desk (starting JARVIS if needed)")
     parser.add_argument("--smoke", type=float, default=0, help=argparse.SUPPRESS)  # self-test: run N seconds, no audio
     parser.add_argument("--quit", action="store_true", help="close the running JARVIS cleanly (e.g. to restart it)")
+    parser.add_argument("--pair-phone", action="store_true", help="pair your Android phone (one time; see README)")
     args = parser.parse_args()
     if args.quit:
         print("Asked JARVIS to quit." if send_to_running("quit") else "JARVIS isn't running.")
+        return
+    if args.pair_phone:
+        phone.pair()
         return
 
     server = claim_single_instance()

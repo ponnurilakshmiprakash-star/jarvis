@@ -39,9 +39,10 @@ ANDROID_HOME = ROOT / "data" / "android"
 ADB = ANDROID_HOME / "platform-tools" / "adb.exe"
 MCP_JS = ROOT / "data" / "mobile-mcp" / "node_modules" / "@mobilenext" / "mobile-mcp" / "lib" / "index.js"
 APPS_FILE = ROOT / "data" / "phone_apps.json"
+STATE_FILE = ROOT / "data" / "phone.json"  # the phone's last Wi-Fi address
 ENABLED = env("JARVIS_PHONE", "on").lower() not in ("0", "off", "no", "false")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-SETTLE = 0.8       # seconds for the phone's screen to settle after an action, before reading it again
+SETTLE = 0.6       # seconds for the phone's screen to settle after an action, before reading it again
 MAP_LIMIT = 7000   # characters of screen map handed to the AI
 
 ON_STEP: Callable[[str], None] | None = None  # the app shows each phone step ("📱 tap 'Send'")
@@ -94,20 +95,75 @@ _serial = ""
 _connect_lock = threading.Lock()
 
 
+def _remembered() -> str:
+    """The phone's last Wi-Fi address (IP:port), or ''."""
+    try:
+        return str(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("address", ""))
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _remember(serial: str):
+    if re.fullmatch(r"[\d.]+:\d+", serial) and serial != _remembered():
+        try:
+            STATE_FILE.write_text(json.dumps({"address": serial}), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def open_ports(host: str, lo: int = 30000, hi: int = 61000, timeout: float = 1.0) -> list[int]:
+    """TCP ports open on the phone. Wireless debugging listens on a random port that changes whenever it is turned
+    on again (after a reboot, say), and some phones (TECNO's) don't announce it on the network."""
+    import asyncio
+
+    async def probe(port, sem, found):
+        async with sem:
+            try:
+                _, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+                found.append(port)
+                w.close()
+            except Exception:
+                pass
+
+    async def scan():
+        sem, found = asyncio.Semaphore(2000), []
+        await asyncio.gather(*(probe(p, sem, found) for p in range(lo, hi)))
+        return sorted(found)
+
+    return asyncio.run(scan())
+
+
+def _try_connect(address: str) -> bool:
+    out = adb("connect", address, timeout=10)
+    return "connected to" in out and _devices().get(address) == "device"
+
+
 def connect() -> str:
-    """The phone's ADB serial, connecting over Wi-Fi if needed (Wireless debugging announces its address on the
-    network, so a new port after a reboot is found by itself). Raises PhoneError saying what the owner must do."""
+    """The phone's ADB serial, connecting over Wi-Fi if needed: to the address Wireless debugging announces on the
+    network, else the phone's last address, else the port it moved to on the same IP (found by trying them).
+    Raises PhoneError saying what the owner must do."""
     global _serial
     with _connect_lock:
         devs = _devices()
+        for s, st in devs.items():
+            if st == "offline" and ":" in s:  # a Wi-Fi link that went stale (the phone slept, Wi-Fi blinked)
+                adb("disconnect", s, timeout=10)
         ready = [s for s, st in devs.items() if st == "device"]
         if _serial in ready:
             return _serial
         if not ready:
             for line in adb("mdns", "services", timeout=10).splitlines():
                 m = re.search(r"_adb-tls-connect\._tcp\.?\s+([\d.]+:\d+)", line)
-                if m:
-                    adb("connect", m.group(1), timeout=10)
+                if m and _try_connect(m.group(1)):
+                    break
+            else:
+                last = _remembered()
+                if last and not _try_connect(last):
+                    _step("looking for the phone on the Wi-Fi (about 20 seconds)")
+                    host = last.rsplit(":", 1)[0]
+                    for port in open_ports(host):
+                        if _try_connect(f"{host}:{port}"):
+                            break
             devs = _devices()
             ready = [s for s, st in devs.items() if st == "device"]
         if not ready:
@@ -118,8 +174,40 @@ def connect() -> str:
                              "options) with the phone on the same Wi-Fi as the laptop.")
         wifi = [s for s in ready if ":" in s or "_adb-tls-connect" in s]
         _serial = (wifi or ready)[0]
+        _remember(_serial)
         log.info("phone: connected (%s)", "Wi-Fi" if wifi else "USB")
         return _serial
+
+
+def pair():
+    """`python jarvis.py --pair-phone`: pair the phone once. The owner opens "Pair device with pairing code" on the
+    phone and types the code shown there; each box has its own code and address, so the one open now is found."""
+    print("On the phone: Settings > System > Developer options > Wireless debugging (on)\n"
+          '  > "Pair device with pairing code". Keep the box open.\n')
+    for _ in range(5):
+        print("Waiting for the pairing box...", flush=True)
+        address = ""
+        for _ in range(180):
+            found = re.findall(r"_adb-tls-pairing\._tcp\.?\s+([\d.]+:\d+)", adb("mdns", "services", timeout=10))
+            if found:
+                address = found[-1]
+                break
+            time.sleep(1)
+        if not address:
+            address = input("The laptop can't see the box: type the IP address & port shown in it: ").strip()
+        code = re.sub(r"\D", "", input(f"Found it ({address}). Type the 6-digit code shown in it: "))
+        out = adb("pair", address, code, timeout=30)
+        if "Successfully paired" in out:
+            print("Paired. Connecting...")
+            host = address.rsplit(":", 1)[0]
+            STATE_FILE.write_text(json.dumps({"address": f"{host}:0"}), encoding="utf-8")  # the IP, to find the port
+            try:
+                print(f"Connected: JARVIS can use the phone now ({connect()}).")
+            except PhoneError as e:
+                print(e)
+            return
+        print(f"That didn't work ({out.strip()}). Open a new pairing box on the phone and use its new code.\n")
+    print("Pairing failed. Check the phone and the laptop are on the same Wi-Fi.")
 
 
 def _shell(*args: str, timeout: float = 15) -> str:
@@ -315,11 +403,29 @@ _ALWAYS_ASK = re.compile(r"\b(pay|buy|purchase|place order|order now|checkout|ch
 NO_MONEY = ("That's a payment, banking or trading app: JARVIS doesn't operate those. Tell the owner to do it on "
             "their phone themselves.")
 _task = ""  # what the running phone task was asked to do
+MAX_ACTIONS = 40  # actions per phone task: then the agent must stop and report (no endless retrying)
+_actions = 0
+
+
+def _count() -> str:
+    """'' while the running phone task may take another action, else the order to stop."""
+    global _actions
+    if _worker is None:
+        return ""
+    _actions += 1
+    if _actions > MAX_ACTIONS:
+        return ("Stop: this phone task has taken too many steps. Don't act any more: tell the owner in one or two "
+                "sentences what you did and where it got stuck.")
+    return ""
+
+
+_front = ""  # the app in front when _guard last looked
 
 
 def _guard() -> str:
     """'' when acting on the phone's current screen is allowed, else why not."""
-    pkg = foreground_package()
+    global _front
+    pkg = _front = foreground_package()
     if pkg and money_app(pkg, _apps_by_package().get(pkg, "")):
         return NO_MONEY
     return ""
@@ -335,8 +441,11 @@ def needs_yes(label: str, task: str = "") -> bool:
     return not re.search(rf"\b{re.escape(m.group(1).lower()[:4])}", task or "", re.I)
 
 
+_HARMLESS_APPS = re.compile(r"calculator|\.calc\b|\.clock\b|deskclock", re.I)  # "delete" there is a backspace key
+
+
 def _ok_to_tap(label: str) -> bool:
-    if not needs_yes(label, _task):
+    if not needs_yes(label, _task) or _HARMLESS_APPS.search(_front):
         return True
     import safety
     shown = re.sub(r"\s+", " ", label).strip()[:80]
@@ -346,6 +455,7 @@ def _ok_to_tap(label: str) -> bool:
 # ---------------------------------------------------------------------------------------------------- the maps
 _last_map: dict[str, str] = {}  # element ref -> its label on the last screen map (for the risky-tap check)
 _last_rects: list[tuple[int, int, int, int, str]] = []  # (x, y, w, h, label) of each element on it
+_last_pos: dict[str, tuple[int, int]] = {}  # element ref -> the middle of it, where a tap goes
 
 
 def _unquote(v: str) -> str:
@@ -371,19 +481,44 @@ def label_at(x: int, y: int) -> str:
     return min(hits)[1] if hits else ""
 
 
+def resolve(target: str) -> tuple[str, str]:
+    """(ref, '') for an element of the last screen map named by its ref ("@e12") or its exact text ("Send", "5"),
+    else ('', why not)."""
+    target = str(target).strip()
+    if re.fullmatch(r"@e\d+", target):
+        return (target, "") if target in _last_map else ("", f"{target} isn't on the phone's screen now")
+    want = target.lower()
+    hits = [r for r, label in _last_map.items() if want in (p.strip().lower() for p in [label, *label.split(" / ")])]
+    if len(hits) == 1:
+        return hits[0], ""
+    if hits:
+        return "", f"several elements say '{target}' ({', '.join(hits[:6])}): use one of those refs"
+    return "", f"nothing on the phone's screen now says '{target}'"
+
+
+def _tap_args(ref: str) -> dict:
+    """Tap the middle of the element the AI saw on the map (mobile-mcp numbers elements afresh as the screen
+    changes, so its own ref may by then name a different one)."""
+    pos = _last_pos.get(ref)
+    return {"x": pos[0], "y": pos[1]} if pos else {"ref": ref}
+
+
 def screen_map() -> str:
     """What's on the phone's screen now: the app in front and each element (with its ref), for the AI."""
-    global _last_map, _last_rects
+    global _last_map, _last_rects, _last_pos
     text = _text(mcp("mobile_list_elements_on_screen", format="text"))
-    refs, rects = {}, []
+    refs, rects, pos = {}, [], {}
     for line in text.splitlines():
         m = re.match(r"\s*(@e\d+)\s", line)
         if m:
             refs[m.group(1)] = element_label(line)
             r = re.search(r"\bat=(\d+),(\d+) size=(\d+)x(\d+)", line)
             if r:
-                rects.append((*map(int, r.groups()), refs[m.group(1)]))
-    _last_map, _last_rects = refs, rects
+                x, y, w, h = map(int, r.groups())
+                rects.append((x, y, w, h, refs[m.group(1)]))
+                if w > 0 and h > 0:
+                    pos[m.group(1)] = (x + w // 2, y + h // 2)
+    _last_map, _last_rects, _last_pos = refs, rects, pos
     pkg = foreground_package()
     app = _apps_by_package().get(pkg, pkg) if pkg else "unknown"
     if len(text) > MAP_LIMIT:
@@ -488,31 +623,47 @@ def phone_screen() -> str:
     return _run(go)
 
 
-def phone_tap(ref: str = "", x: int | None = None, y: int | None = None, long_press: bool = False) -> str:
+def phone_tap(ref: str = "", x: int | None = None, y: int | None = None, long_press: bool = False,
+              refs: list[str] | None = None) -> str:
+    """Tap one element (its ref or exact text, or x,y), or several of the same screen one after another (refs: a
+    keypad)."""
+    wanted = [str(r).strip() for r in (refs if isinstance(refs, list) else [refs] if refs else []) if str(r).strip()]
+    if ref and not wanted:
+        wanted = [str(ref).strip()]
+
     def go():
-        why = _guard()
+        why = _guard() or _count()
         if why:
             return why
-        if ref and ref.strip() not in _last_map:
-            return f"{ref} isn't on the phone's screen now. Call phone_screen and use a ref from it."
-        label = _last_map[ref.strip()] if ref else label_at(int(x or 0), int(y or 0)) or f"the point {x},{y}"
-        if not _ok_to_tap(label):
-            return "The owner said no, so I didn't tap it."
-        args = {"ref": ref.strip()} if ref else {"x": int(x or 0), "y": int(y or 0)}
-        _step(f"tap {_short(label)}")
-        if long_press:
-            mcp("mobile_long_press_on_screen_at_coordinates", **args)
-        else:
-            mcp("mobile_click_on_screen_at_coordinates", **args)
-        return _after(f"{'Long-pressed' if long_press else 'Tapped'} {_short(label)}.")
-    if not ref and (x is None or y is None):
-        return "Give the element's ref from phone_screen (like @e12), or x and y."
+        if wanted and not _last_map:  # nothing read yet: read the screen to find what's named
+            screen_map()
+        many = []
+        for target in wanted:
+            r, why = resolve(target)
+            if why:
+                return f"Nothing tapped: {why}. Use refs or texts from the latest screen only."
+            many.append(r)
+        labels = [_last_map[r] for r in many] or [label_at(int(x or 0), int(y or 0)) or f"the point {x},{y}"]
+        if not all(_ok_to_tap(label) for label in labels):
+            return "The owner said no, so I didn't tap anything."
+        targets = [_tap_args(r) for r in many] or [{"x": int(x or 0), "y": int(y or 0)}]
+        for i, (args, label) in enumerate(zip(targets, labels)):
+            if i:
+                time.sleep(0.25)
+            _step(f"tap {_short(label)}")
+            if long_press:
+                mcp("mobile_long_press_on_screen_at_coordinates", **args)
+            else:
+                mcp("mobile_click_on_screen_at_coordinates", **args)
+        return _after(f"{'Long-pressed' if long_press else 'Tapped'} {', '.join(_short(lb) for lb in labels)}.")
+    if not wanted and (x is None or y is None):
+        return "Give the element's ref from phone_screen (like @e12) or its exact text, or x and y."
     return _run(go)
 
 
 def phone_type(text: str, submit: bool = False) -> str:
     def go():
-        why = _guard()
+        why = _guard() or _count()
         if why:
             return why
         _step(f"type {len(text)} characters")
@@ -523,7 +674,7 @@ def phone_type(text: str, submit: bool = False) -> str:
 
 def phone_swipe(direction: str = "up") -> str:
     def go():
-        why = _guard()
+        why = _guard() or _count()
         if why:
             return why
         _step(f"swipe {direction}")
@@ -538,6 +689,9 @@ def phone_button(button: str) -> str:
         return "Buttons: BACK, HOME, APP_SWITCH, ENTER, VOLUME_UP, VOLUME_DOWN."
 
     def go():
+        why = _count()
+        if why:
+            return why
         _step(f"press {b.lower()}")
         mcp("mobile_press_button", button=b)
         return _after(f"Pressed {b}.")
@@ -546,7 +700,7 @@ def phone_button(button: str) -> str:
 
 def phone_open_app(name: str) -> str:
     def go():
-        why = ready_screen()
+        why = _count() or ready_screen()
         if why:
             return why
         app = find_app(name, app_map()) or find_app(name, app_map(refresh=True))
@@ -564,7 +718,7 @@ def phone_open_app(name: str) -> str:
 
 def phone_open_url(url: str) -> str:
     def go():
-        why = ready_screen()
+        why = _count() or ready_screen()
         if why:
             return why
         _step(f"open {url[:60]}")
@@ -600,7 +754,9 @@ WORKER_ONLY = STEP_TOOLS - {"phone_open_app", "wait"}  # the main brain uses pho
 BRIEF = """[Phone task from the owner] {task}
 
 You are operating the owner's Android phone for them, step by step, with the phone tools. phone_screen shows the \
-screen as a list of elements, each with a ref like @e12; act with phone_tap(ref), phone_type (into the focused \
+screen as a list of elements, each with a ref like @e12. Act with phone_tap: give the element's exact text when \
+it is unique (ref="Send"), else its ref from the LATEST screen (refs change whenever the screen changes); for \
+several keys of a keypad in one step use refs=["2", "5", "plus"]. Also phone_type (into the focused \
 field; tap the field first), phone_swipe, phone_button (BACK, HOME) and phone_open_app (always better than looking \
 for an icon). Every action returns the new screen: check it did what you meant before the next step. If what you \
 need isn't listed, swipe to scroll, or use phone_look to see the screen.
@@ -619,7 +775,7 @@ def cancel():
 
 
 def phone_task(task: str) -> str:
-    global _worker, _task
+    global _worker, _task, _actions
     why = available()
     if why:
         return why
@@ -633,7 +789,7 @@ def phone_task(task: str) -> str:
     import brain
     worker = brain.Brain(memory=None, on_status=lambda s: None, on_tool=lambda s: None,
                          routes=brain.SHARED_ROUTES or brain.build_routes(), allowed_tools=STEP_TOOLS)
-    _worker, _task = worker, task
+    _worker, _task, _actions = worker, task, 0
     _step(f"phone: {task[:80]}")
     try:
         return worker.ask(BRIEF.format(task=task.strip()), origin="background")
@@ -663,9 +819,12 @@ TOOLS = [
      "'WhatsApp', 'Instagram', 'Camera').", "input_schema": _schema({"name": _S}, ["name"])},
     {"name": "phone_screen", "description": "Phone agent: what's on the phone's screen now, each element with a ref "
      "(like @e12) to tap.", "input_schema": _schema({}, [])},
-    {"name": "phone_tap", "description": "Phone agent: tap an element by its ref from phone_screen (or at x,y from a "
-     "phone_look screenshot); long_press for a long press. Returns the new screen.",
-     "input_schema": _schema({"ref": _S, "x": _I, "y": _I, "long_press": _B}, [])},
+    {"name": "phone_tap", "description": "Phone agent: tap an element of the latest screen by its exact text (e.g. "
+     "'Send', '5') or its ref (e.g. '@e12'), or at x,y from a phone_look screenshot; long_press for a long press. "
+     "refs taps several elements of the current screen one after another in one step (keypad keys, e.g. ['2', '5', "
+     "'6']): only ones that don't change the screen in between. Returns the new screen.",
+     "input_schema": _schema({"ref": _S, "refs": {"type": "array", "items": _S}, "x": _I, "y": _I,
+                              "long_press": _B}, [])},
     {"name": "phone_type", "description": "Phone agent: type text into the focused field (tap the field first); "
      "submit presses Enter. Returns the new screen.", "input_schema": _schema({"text": _S, "submit": _B}, ["text"])},
     {"name": "phone_swipe", "description": "Phone agent: swipe (up scrolls down the page). Returns the new screen.",
