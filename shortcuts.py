@@ -27,7 +27,8 @@ ENABLED = env("JARVIS_SHORTCUTS", "on").lower() not in ("0", "off", "no", "false
 
 @dataclass
 class Shortcut:
-    kind: str            # open | site | close | volume | volume_step | mute | pause | resume | next | previous | time | date
+    kind: str            # open | site | close | volume | volume_step | mute | pause | resume | next | previous | time |
+    #                      date | phone_open
     value: str | int = ""
 
 
@@ -56,6 +57,8 @@ def _clean(text: str) -> str:
 
 _NAME = r"(?:the\s+|my\s+)?(?P<name>[a-z0-9][a-z0-9 .+&'-]{0,38}?)(?:\s+app(?:lication)?)?"
 _OPEN = re.compile(rf"^(?:open|launch|start|run|fire up|bring up|pull up)\s+(?:up\s+)?{_NAME}$")
+_PHONE_OPEN = re.compile(rf"^(?:open|launch|start)\s+(?:up\s+)?{_NAME}\s+(?:on|in)\s+(?:my\s+|the\s+)?"
+                         r"(?:phone|mobile)$")
 _CLOSE = re.compile(rf"^(?:close|quit|exit|kill|shut down|shut)\s+{_NAME}(?:\s+window)?$")
 _VOLUME_SET = re.compile(r"^(?:(?:set|turn|put|change|make)\s+(?:the\s+)?volume\s+(?:up\s+|down\s+)?(?:to|at)\s+|"
                          r"volume\s+(?:to\s+|at\s+)?)(?P<n>\d{1,3})(?:\s*%|\s*percent)?$")
@@ -106,6 +109,8 @@ def match(text: str) -> Shortcut | None:
                      ("time", _TIME), ("date", _DATE)):
         if rx.match(t):
             return Shortcut(kind)
+    if m := _PHONE_OPEN.match(t):  # "open WhatsApp on my phone" (before "open X", which would take it whole)
+        return Shortcut("phone_open", m["name"].strip())
     if m := _OPEN.match(t):
         name = m["name"].strip()
         if name in tools._APP_ALIASES:
@@ -134,6 +139,12 @@ def run(s: Shortcut) -> Result | None:
             return Result(f"Opening {_display(str(s.value))}{sir}.", "open_url") if out.startswith("Opened") else None
         if s.kind == "close":
             return _close(str(s.value), sir)
+        if s.kind == "phone_open":  # anything but "Opened X" (not found, locked, unreachable): the AI explains
+            out = tools.FUNCTIONS["phone_open_app"](str(s.value))
+            if out.startswith("Opened "):
+                return Result(f"Opening {out[7:].removesuffix(' on the phone.')} on your phone{sir}.",
+                              "phone_open_app")
+            return None
         if s.kind == "volume":
             out = tools.set_volume(int(s.value))
             return Result(f"Volume at {int(s.value)} percent{sir}.", "set_volume") if out.startswith("Volume") else None

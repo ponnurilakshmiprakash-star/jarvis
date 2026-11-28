@@ -296,6 +296,25 @@ When you've left the laptop (no keyboard or mouse for 10 minutes, or it's locked
 message from …" notices are sent to your phone. They say who wrote, not what. "Send me resume.pdf" and "send me a
 screenshot" deliver files.
 
+## Control your Android phone
+"Open Instagram on my phone", "turn on the hotspot on my phone", "on my phone, send 'on my way' to Mom on
+WhatsApp", "what's the last notification on my phone": JARVIS works the phone itself over Wi-Fi. A phone agent
+reads the screen as a list of buttons and text (and looks at a screenshot when that isn't enough), taps, types,
+scrolls and opens apps, checks each step worked, and tells you the result. The screen steps show in the window
+as 📱 lines; say "stop" to stop it. It knows your phone's apps by name (`data/phone_apps.json`, refreshed daily).
+
+It uses Android's **Wireless debugging** and [mobile-mcp](https://github.com/mobile-next/mobile-mcp) (free,
+open source), both kept in `data/` (`data/android/platform-tools`, `data/mobile-mcp`). One-time setup:
+1. On the phone: Settings > About phone > tap **Build number** 7 times (turns on Developer options).
+2. Settings > System > Developer options > turn on **Wireless debugging** (same Wi-Fi as the laptop) > **Pair
+   device with pairing code**. Run `data\android\platform-tools\adb.exe pair <IP:port shown>` and type the code.
+3. That's it: JARVIS finds the phone on the Wi-Fi by itself, even after a reboot (Wireless debugging must be on).
+
+Rules: payment, banking, trading and crypto apps are off limits (you do those); taps on buttons that pay, delete,
+reset, sign out or block always ask you first, and send, post or call ask unless that's what you asked for. It
+never unlocks the phone or types a PIN, password or code: unlock it yourself. Only your voice can use it.
+`JARVIS_PHONE=off` turns it off.
+
 ## JARVIS Cloud: works while the laptop is off
 A free script in your own Google account (Google Apps Script, `cloud/Code.gs`) that takes over your **same
 Telegram chat** about 3 minutes after the laptop is shut down, asleep or offline (straight away when you quit
@@ -445,6 +464,8 @@ and the conversation archive run locally.
   first lines of recent emails mentioning deadlines, exams, fees etc. and sends them to the AI to find the dates.
 - **Expenses** stay in `data/expenses.json`. "Check my email for payments" sends the subject and first lines of
   recent bank/UPI alerts to the AI to read the amounts; nothing else is sent.
+- **Phone control**: while a phone task runs, the phone's screen (as text, or a screenshot when needed) goes to
+  the AI, like the laptop's screen does; the log keeps only sizes, and typed text shows only as its length.
 - **File search**: the index (`data/file_index.db`) stays on the laptop; when you search, the names and short
   matching snippets of the files found go to the AI so it can answer. **Rewriting** sends the selected text to the AI.
 - **Scanner, intruder alert, find my laptop**: the webcam is used only when you ask for a scan, when someone
@@ -544,6 +565,7 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `market.py` — prices, watchlist, price alerts, holdings, paper trading · `broker.py` — real orders through Upstox
 - `marketing.py` — content writer, brand profile, leads and follow-ups, market research · `sitebuilder.py` — websites
 - `callme.py` — JARVIS calls your phone (Telegram, via CallMeBot)
+- `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp) and its phone agent
 - `youtube_studio.py` — YouTube studio: research, original scripts, narration, stock footage, captions, thumbnail, private upload
 - `answering.py` — answering messages and calls for you, and calls JARVIS talks on
 - `analysis.py` — data analysis and charts · `background.py` — background research jobs

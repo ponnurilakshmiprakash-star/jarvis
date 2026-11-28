@@ -1418,6 +1418,10 @@ assert set(FUNCTIONS) == {t["name"] for t in TOOLS}, "every tool needs both a sc
 import tools_extra as _extra  # noqa: E402  (voice style, briefing, file search, scanner, expenses...)
 TOOLS += _extra.TOOLS
 FUNCTIONS.update(_extra.FUNCTIONS)
+import phone as _phone  # noqa: E402  (the owner's Android phone: phone_task and its phone agent's step tools)
+TOOLS += _phone.TOOLS
+FUNCTIONS.update(_phone.FUNCTIONS)
+WORKER_ONLY = set(_phone.WORKER_ONLY)  # step tools only a worker brain (the phone agent) is given
 assert set(FUNCTIONS) == {t["name"] for t in TOOLS}, "every tool needs both a schema and a function"
 
 try:  # skills the user has taught JARVIS (skills/*.py), each a tool named skill_<name>

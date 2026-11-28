@@ -66,7 +66,9 @@ MAX_STEPS = 60
 PRIVATE_TOOLS = {"read_messages", "whatsapp_unread_chats", "whatsapp_read_chat", "send_message", "make_call",
                  "check_email", "read_email", "get_calendar", "recorder", "clipboard",
                  "deadlines", "search_files", "rewrite_text", "expenses", "answer_for_me", "call_for_me",
-                 "analyze_data", "broker", "leads", "stock_market", "paper_trade", "call_me"}
+                 "analyze_data", "broker", "leads", "stock_market", "paper_trade", "call_me",
+                 "phone_task", "phone_open_app", "phone_screen", "phone_tap", "phone_type", "phone_swipe",
+                 "phone_button", "phone_open_url", "phone_look"}
 # Read-only lookups: when the model asks for several at once, they run at the same time.
 PARALLEL_SAFE = {"get_weather", "get_news", "web_search", "read_webpage", "check_email", "read_email", "get_calendar",
                  "search_files", "find_files", "list_files", "read_file", "system_info", "read_messages",
@@ -159,6 +161,8 @@ _ACTION_CUES = {
     "paper_trade": r"paper|practi[cs]|virtual|demo|pretend|buy|sell|portfolio|position|trade|reset|history",
     "broker": r"upstox|broker|real|buy|sell|order|cancel|holding|position|fund|margin|connect|sign|status",
     "call_me": r"call|ring|phone|wake",
+    "phone_task": r"phone|mobile|cell|android|tecno|pova",
+    "phone_open_app": r"phone|mobile|cell|android|tecno|pova",
     "marketing": r"write|post|caption|\bads?\b|copy|product|email|campaign|blog|script|reel|slogan|tagline|hashtag|"
                  r"plan|calendar|pitch|brand|business|research|market|folder",
     "leads": r"lead|client|customer|follow|crm|deal|pipeline|prospect|add|update|note|status|remove|draft|due",
@@ -897,8 +901,8 @@ class Brain:
             threading.Thread(target=check_omniroute, args=(omni,), name="omniroute", daemon=True).start()
 
     def _allowed(self, tool_list: list) -> list:
-        if self.allowed_tools is None:
-            return tool_list
+        if self.allowed_tools is None:  # the main brain: everything but a worker's step tools (phone_tap...)
+            return [t for t in tool_list if t["function"]["name"] not in tools.WORKER_ONLY]
         return [t for t in tool_list if t["function"]["name"] in self.allowed_tools]
 
     # ---------- offline ----------
@@ -1296,6 +1300,8 @@ class Brain:
     def _approval_refusal(self, name: str, args: dict) -> str | None:
         """New code (a learnt skill) is only added on the user's own clear yes, never on the model's say-so. Answering
         for the owner and calling someone only happen when their latest words ask for it."""
+        if name in tools.WORKER_ONLY and self.allowed_tools is None:
+            return "Not available here: use phone_task for anything on the phone (describe the whole goal)."
         gate = None
         if name == "broker" and args.get("action") in ("place_order", "cancel_order"):
             gate = (TRADE_CUE, "routine", "Not done: real orders are placed or cancelled only when the owner asks for "

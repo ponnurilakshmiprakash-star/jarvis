@@ -64,6 +64,13 @@ class MatchTests(ShortcutCase):
         with mock.patch.object(shortcuts, "ENABLED", False):
             self.assertIsNone(shortcuts.match("open notepad"))
 
+    def test_opening_an_app_on_the_phone(self):
+        self.assertEqual(self.kind("Open WhatsApp on my phone"), ("phone_open", "whatsapp"))
+        self.assertEqual(self.kind("jarvis launch the camera app on the phone please"), ("phone_open", "camera"))
+        self.assertEqual(self.kind("open YouTube on mobile"), ("phone_open", "youtube"))
+        self.assertIsNone(shortcuts.match("open WhatsApp on my phone and message Mom"))
+        self.assertIsNone(shortcuts.match("open my phone"))
+
 
 class RunTests(ShortcutCase):
     def test_open_a_known_app(self):
@@ -75,6 +82,16 @@ class RunTests(ShortcutCase):
     def test_an_app_that_wont_open_goes_to_the_ai(self):
         with mock.patch.object(tools, "open_app", return_value="Could not find an app called 'word'."):
             self.assertIsNone(shortcuts.run(shortcuts.match("open word")))
+
+    def test_open_on_the_phone(self):
+        with mock.patch.dict(tools.FUNCTIONS, {"phone_open_app": mock.Mock(return_value="Opened WhatsApp on the phone.")}):
+            r = shortcuts.run(shortcuts.match("open whatsapp on my phone"))
+            tools.FUNCTIONS["phone_open_app"].assert_called_once_with("whatsapp")
+        self.assertEqual((r.reply, r.tool), ("Opening WhatsApp on your phone, sir.", "phone_open_app"))
+        for out in ("There's no app called 'whatsap' on the phone.", "The phone is locked. The owner has to unlock it",
+                    "Phone: I can't reach the phone."):
+            with self.subTest(out=out), mock.patch.dict(tools.FUNCTIONS, {"phone_open_app": mock.Mock(return_value=out)}):
+                self.assertIsNone(shortcuts.run(shortcuts.match("open whatsapp on my phone")))
 
     def test_a_start_menu_app_opens_by_its_id(self):
         with mock.patch.object(shortcuts.os, "startfile") as start:

@@ -58,6 +58,7 @@ import answering  # noqa: E402
 import holodesk  # noqa: E402
 import market  # noqa: E402
 import shortcuts  # noqa: E402
+import phone  # noqa: E402
 import marketing  # noqa: E402
 import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
 from memory import History, Memory  # noqa: E402
@@ -634,6 +635,7 @@ class JarvisApp:
                            on_tool=lambda t: self.ui_q.put(("tool", t)),
                            on_say=lambda s: self.ui_q.put(("interim", s)))
         shortcuts.prepare()  # the Start menu's apps, for instant "open Discord"
+        phone.ON_STEP = lambda t: self.ui_q.put(("tool", f"📱 {t}"))
 
     def _start_tray(self):
         try:
@@ -808,6 +810,7 @@ class JarvisApp:
                 self.jobs.get_nowait()
             except queue.Empty:
                 break
+        phone.cancel()  # a phone task's own agent
         if self.busy and self.brain:
             self.brain.cancel()
             self.write("", "  ■ stopping…", "tool")
@@ -1475,6 +1478,7 @@ class JarvisApp:
             cloud.CLOUD.stop()  # tells JARVIS Cloud to take over Telegram now
         file_index.INDEX.stop()
         clipboard_history.HISTORY.stop()
+        phone.shutdown()  # mobile-mcp
         self.focus.stop(quiet=True)
         self.routines.stop()
         if self.tray is not None:
