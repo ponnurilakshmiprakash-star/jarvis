@@ -23,6 +23,7 @@ and it keeps working (more simply) when the internet is down.
 | Type in the box | Same as speaking. |
 | Keep talking | After it answers a spoken command, JARVIS chimes and listens ~8 s for your next one: no "Hey Jarvis" needed. Say **"that's all"** / **"thanks"** (or just stay quiet) to end the conversation. In this mode it ignores filler ("so yeah", "you know"), other people's voices and talk that isn't meant for it; they can still say "Hey Jarvis". |
 | Talk over it | Just start talking while JARVIS is speaking (reading messages, answering...): it goes quiet and listens to what you say. It compares what the mic hears with what it is playing, so a normal voice is enough; it also leaves a short breath between sentences to listen in. If what it "heard" turns out to be its own words coming back from the speakers, it ignores them and finishes its sentence. Other people talking, the TV and filler don't count: if Voice ID says the voice isn't yours, JARVIS carries on unless they say "Jarvis" or "stop". "Hey Jarvis" works while it talks too. |
+| Everyday commands | **"Open Notepad"**, **"open YouTube"**, **"close Chrome"**, **"volume 30"**, **"volume up"**, **"mute"**, **"pause the music"**, **"next song"**, **"what time is it"** are done at once, without asking the AI (well under a second instead of 2-4 s), and without dropping what JARVIS is doing. Only the whole, plain command counts: "open Notepad and type hello", "close it" or "open my homework" go to the AI as before, as does an app it can't open. Apps are the common ones plus anything in your Start menu by its exact name. Not for other people's voices or conversation mode. `JARVIS_SHORTCUTS=off` turns them off. |
 | Ask something new | A new spoken or typed request **drops** whatever JARVIS was in the middle of and does the new one (scheduled routines and requests from your phone still run afterwards). |
 | Say **"stop"** / press **Esc** / ■ | Stops speaking and cancels the current task. |
 
@@ -484,6 +485,7 @@ or sent messages, email or the calendar, nor anything said by a voice that isn't
 deletes it; `JARVIS_CONVERSATION_ARCHIVE=off` stops it. The Telegram bot answers only the chat you paired.
 
 ## Speed
+Everyday commands ("open Chrome", "volume 30", "next song", "what time is it") skip the AI entirely: see Talk to it.
 JARVIS starts recognising your command about half a second after you stop talking (it waits a little longer
 if you stopped mid-sentence, e.g. after "open ..."), keeps the voice connection open while it thinks, and starts
 speaking as soon as the first audio arrives instead of waiting for the whole sentence.

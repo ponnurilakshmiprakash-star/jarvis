@@ -57,6 +57,7 @@ import cloud  # noqa: E402
 import answering  # noqa: E402
 import holodesk  # noqa: E402
 import market  # noqa: E402
+import shortcuts  # noqa: E402
 import marketing  # noqa: E402
 import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
 from memory import History, Memory  # noqa: E402
@@ -632,6 +633,7 @@ class JarvisApp:
                            on_status=lambda s: self.ui_q.put(("state", s)),
                            on_tool=lambda t: self.ui_q.put(("tool", t)),
                            on_say=lambda s: self.ui_q.put(("interim", s)))
+        shortcuts.prepare()  # the Start menu's apps, for instant "open Discord"
 
     def _start_tray(self):
         try:
@@ -734,6 +736,13 @@ class JarvisApp:
             else:
                 self.say(reply)
             return
+        quick = shortcuts.match(text) if origin in ("voice", "typed") else None
+        if quick:  # an everyday command done at once, without the AI (and without dropping what it is doing)
+            threading.Thread(target=self._shortcut, args=(quick, text, origin), name="shortcut", daemon=True).start()
+            return
+        self._queue_for_brain(text, origin)
+
+    def _queue_for_brain(self, text: str, origin: str):
         later = []
         if ((self.busy or not self.jobs.empty()) and origin in ("voice", "follow_up", "typed")
                 and not (self.pending_confirm or self.pending_last_chance)):  # (a yes/no question is answered first)
@@ -746,6 +755,18 @@ class JarvisApp:
         self.jobs.put((text, origin))
         for job in later:  # scheduled routines and requests from the phone still happen, after this one
             self.jobs.put(job)
+
+    def _shortcut(self, quick, text: str, origin: str):
+        """Run an instant shortcut (off the UI thread: opening an app can take a moment)."""
+        started = time.time()
+        result = shortcuts.run(quick)
+        if result is None:  # it couldn't be done here: the AI takes the request, as before
+            log.info("shortcut %s couldn't be done here; asking the AI", quick.kind)
+            self.ui_q.put(("shortcut_fallback", (text, origin)))
+            return
+        log.info("shortcut %s in %.2f s: %s", quick.kind, time.time() - started, result.reply)
+        self.brain.note_exchange(text, result.reply)
+        self.ui_q.put(("shortcut", (result, origin)))
 
     def _drop_current_work(self) -> list:
         """Stop the task in progress (its answer is thrown away) and anything queued from the room. Returns the
@@ -1044,6 +1065,17 @@ class JarvisApp:
                 self.notify(reply)
         elif kind == "interim":
             self.say(val)
+        elif kind == "shortcut":
+            result, origin = val
+            if result.speak:
+                self.say(result.reply)
+                if origin == "voice" and self.cfg["follow_up"]:  # keep the conversation going, as after a reply
+                    self.follow_up_pending = True
+            else:  # media keys and mute: a sound, not words over the music
+                self.write("JARVIS", result.reply, "jarvis")
+                voice.sound("done")
+        elif kind == "shortcut_fallback":
+            self._queue_for_brain(*val)
         elif kind == "tool":
             self.write("", f"  ⚙ {val}", "tool")
         elif kind == "state":

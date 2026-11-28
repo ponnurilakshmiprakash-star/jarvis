@@ -882,6 +882,7 @@ class Brain:
         self.offered: set[str] | None = None  # tools the last answering model was given (None = all)
         self._local_calls: list[str] = []      # the local model's tool calls in this request
         self._used: list[str] = []             # every tool run for this request (the archive skips private ones)
+        self._notes: collections.deque = collections.deque()  # exchanges done without the model (note_exchange)
         self.guest = False                     # this request came from a voice that isn't the owner's
         self._request_no = 0
         self._extra: dict[str, int] = {}       # tools switched on with more_tools -> last request they stay for
@@ -992,6 +993,17 @@ class Brain:
                           "Address the user by their name or preferred form of address if you know it; otherwise "
                           "use no honorific."))
 
+    def note_exchange(self, text: str, reply: str):
+        """An owner's request JARVIS handled without the model (an instant shortcut such as "open Notepad"): kept so
+        "close it" or "a bit louder" still make sense. It joins the conversation at the next request, never in the
+        middle of one that is running."""
+        now = _dt.datetime.now().strftime("%a %d %b %I:%M %p")
+        self._notes.append(({"role": "user", "content": f"[{now}] {text}"}, {"role": "assistant", "content": reply}))
+        if self.history:
+            self.history.add("user", text)
+            self.history.add("assistant", reply)
+        conversations.record(text, reply, "user")
+
     # ---------- main loop ----------
     def ask(self, text: str, origin: str = "user") -> str:
         self.cancelled.clear()
@@ -1008,6 +1020,8 @@ class Brain:
                "telegram": "[Owner, from their phone via Telegram] ",
                "follow_up": "[No wake word] "}.get(origin, "")
         now = _dt.datetime.now().strftime("%a %d %b %I:%M %p")
+        while self._notes:  # instant shortcuts since the last request, in order
+            self.messages.extend(self._notes.popleft())
         self.messages.append({"role": "user", "content": f"[{now}] {tag}{text}"})
         if self.history:
             self.history.add("user", f"{tag}{text}")

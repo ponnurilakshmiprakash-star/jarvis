@@ -127,6 +127,12 @@ class EchoTests(unittest.TestCase):
             self.assertFalse(voice.own_echo("stop", (101.0, 103.0)))
             self.assertFalse(voice.own_echo("open YouTube please", (101.0, 103.0)))
 
+    def test_spoken_times_and_numbers_are_recognised(self):
+        """2026-11-28 19:19: JARVIS said "It's 7:19 PM, sir." and heard it back as a request: "It's 7.19pm, so..." """
+        with mock.patch.object(voice, "_SAID", [{"start": 100.0, "end": 102.0, "text": "It's 7:19 PM, sir."}]):
+            self.assertTrue(voice.own_echo("It's 7.19pm, so...", (100.5, 103.0)))
+            self.assertFalse(voice.own_echo("set an alarm for 7.30am", (100.5, 103.0)))
+
 
 if __name__ == "__main__":
     unittest.main()

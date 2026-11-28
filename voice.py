@@ -137,7 +137,9 @@ _SAID: collections.deque = collections.deque(maxlen=12)
 
 
 def _echo_words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", (text or "").lower().replace("\u2019", "'"))
+    """Words for echo matching. Numbers stand apart from letters, so the "7:19 PM" JARVIS said and the "7.19pm" the
+    recogniser wrote down are the same words."""
+    return re.findall(r"[a-z']+|[0-9]+", (text or "").lower().replace("\u2019", "'"))
 
 
 def own_echo(heard: str, window: tuple[float, float]) -> bool:
