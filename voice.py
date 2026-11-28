@@ -41,6 +41,10 @@ MIC_INDEX = env("JARVIS_MIC_INDEX")
 # A near-miss wake score at or above this is double-checked with speech recognition (catches accents and a plain
 # "Jarvis, ..." without the "hey"). 0 turns the double-check off.
 SOFT_WAKE = float(env("JARVIS_SOFT_WAKE", "0.05"))
+# Who does that double-check: "local" (default) = the offline Whisper model on this laptop, so room talk that only
+# sounds a bit like "Jarvis" never leaves the laptop (~94% of near-misses are just talk); a fairly confident score
+# (0.2+) the local model rejects still gets a second opinion online. "cloud" = online speech recognition first.
+WAKE_CHECK = env("JARVIS_WAKE_CHECK", "local").lower()
 # Talk over JARVIS to interrupt it: your voice must be clearly louder than its own voice coming back from the
 # speakers. Raise JARVIS_BARGE_LEVEL if it interrupts itself, lower it if it ignores you. 0 turns it off.
 BARGE_LEVEL = float(env("JARVIS_BARGE_LEVEL", "2500"))
@@ -353,6 +357,8 @@ class Ears:
 
     def _run(self):
         self._load_models()
+        if SOFT_WAKE and local_wake_check():  # near-miss wake checks run on this laptop: have the model ready
+            threading.Thread(target=lambda: _local_whisper(None), name="stt-load", daemon=True).start()
         pa = pyaudio.PyAudio()
         stream = None
         failures = 0
@@ -514,7 +520,8 @@ class Ears:
                  f", {over:.1f}x its echo" if measured else "")
         self._was_speaking, self._barge, self._cand, self._near = False, 0, None, 0.0
         self.on_barge()
-        self._start_record(timeout=6.0, tag="command", preroll=5)
+        # tag "barge": the app checks it was meant for JARVIS (the owner's voice, the name or "stop") before acting
+        self._start_record(timeout=6.0, tag="barge", preroll=5)
         self._rec["frames"].append(data)
         self._rec["speech"] = 3
         if self._oww is not None:
@@ -533,10 +540,13 @@ class Ears:
 
     def _verify_wake(self, audio: bytes, best: float, ended: int):
         """Near-miss wake score: ask speech recognition whether the name was really said."""
-        text = transcribe(audio)
+        local = local_wake_check()
+        text = _local_whisper(audio) if local else transcribe(audio)
         command = command_after_name(text)
-        if command is None and best >= 0.2 and env("JARVIS_STT", "auto").lower() == "auto":
-            second = _whisper_or_none(audio)  # a fairly confident score: get a second opinion ("Tejas" -> "Hey Jarvis")
+        if command is None and best >= 0.2 and not IS_OFFLINE():
+            # a fairly confident score: get a second opinion online ("Tejas" -> "Hey Jarvis")
+            second = transcribe(audio) if local else \
+                _whisper_or_none(audio) if env("JARVIS_STT", "auto").lower() == "auto" else None
             if second and second != text:
                 text, command = f"{text} / {second}", command_after_name(second)
         if command is None:
@@ -794,6 +804,16 @@ def prewarm_offline_stt():
         piper_voice.prewarm()
     if offline_stt_available():
         threading.Thread(target=lambda: _local_whisper(None), name="stt-load", daemon=True).start()
+
+
+def local_wake_check() -> bool:
+    """Near-miss wake phrases are double-checked on this laptop (JARVIS_WAKE_CHECK=local and the model is there)."""
+    return WAKE_CHECK == "local" and offline_stt_available() and _local_model_files()
+
+
+def _local_model_files() -> bool:
+    """The offline Whisper model has been downloaded (setup.bat does it), so it can load without the internet."""
+    return any(STT_DIR.glob(f"models--*--faster-whisper-{OFFLINE_STT}/snapshots/*/model.bin"))
 
 
 def _local_whisper(audio: bytes | None) -> str | None:

@@ -82,6 +82,18 @@ DISMISS = re.compile(
 FILLER = re.compile(r"^\W*(?:(?:so|yeah|yea|ya|um+|uh+|hmm+|mm+|ah+|oh+|er+|like|well|anyway|and|but|that|you know|"
                     r"i mean|i think|i guess|okay so|actually|basically)\W*)+$", re.I)
 SILENT = re.compile(r"^\W*<?\s*silent\s*>?\W*$", re.I)  # the AI's way of saying "that wasn't meant for me"
+
+
+def talk_over_ignored(text: str | None, guest: bool) -> str:
+    """Speech that cut JARVIS off mid-sentence: why it wasn't meant for JARVIS ("" = act on it).
+    Other people talking, the TV or filler shouldn't stop JARVIS; the owner's voice, the name or "stop" always do."""
+    if not text:
+        return "nothing clear"
+    if FILLER.match(text) or SILENT.match(text):
+        return "filler"
+    if guest and not STOP_WORDS.match(text) and not voice.WAKE_ANYWHERE.search(text):
+        return "not the owner's voice"
+    return ""
 # "open the holo desk", "Jarvis, holo desk", "close the command centre": done at once, without asking the AI.
 # (Speech recognition often hears "holo" as "hollow", "halo" or "holla".)
 DESK_CMD = re.compile(
@@ -661,6 +673,8 @@ class JarvisApp:
                 self.ears.set_wake(False)
             elif data == "mic:resume":
                 self.ears.set_wake(self.cfg["wake_word"])
+            elif data == "quit":  # jarvis.py --quit: a clean shutdown (hands Telegram to JARVIS Cloud), for restarts
+                self.ui_q.put(("quit", None))
 
     def greet(self, first: bool):
         hour = time.localtime().tm_hour
@@ -1054,6 +1068,15 @@ class JarvisApp:
                 return
             log.info("heard (%s%s): %s", tag, f", {speaker}" if speaker else "", text)
             guest = speaker == "guest"
+            if tag == "barge":  # someone talked over JARVIS while it was speaking
+                why = "" if (self.pending_confirm or self.pending_last_chance) else talk_over_ignored(text, guest)
+                if why:
+                    log.info("talk-over ignored (%s); carrying on", why)
+                    self.write("", "  (that didn't sound meant for me, so I carried on; say \"Jarvis\" or \"stop\" "
+                               "to cut in)", "tool")
+                    self.speaker.resume_cut(max_age=45)  # (the talk-over may have gone on for a while)
+                    return
+                tag = "command"
             if guest and text and (self.pending_confirm or self.pending_last_chance) \
                     and (is_yes(text) or GO_AHEAD.match(text)):
                 self.write("", "  (that wasn't my owner's voice, so it doesn't count as a yes)", "tool")
@@ -1445,7 +1468,11 @@ def main():
     parser.add_argument("--ask", default="", help="send a command to JARVIS")
     parser.add_argument("--desk", action="store_true", help="open the holo desk (starting JARVIS if needed)")
     parser.add_argument("--smoke", type=float, default=0, help=argparse.SUPPRESS)  # self-test: run N seconds, no audio
+    parser.add_argument("--quit", action="store_true", help="close the running JARVIS cleanly (e.g. to restart it)")
     args = parser.parse_args()
+    if args.quit:
+        print("Asked JARVIS to quit." if send_to_running("quit") else "JARVIS isn't running.")
+        return
 
     server = claim_single_instance()
     if server is None and not args.smoke:

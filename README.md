@@ -17,12 +17,12 @@ and it keeps working (more simply) when the internet is down.
 ## Talk to it
 | How | What happens |
 |---|---|
-| Say **"Hey Jarvis, …"** (or just **"Jarvis, …"**) | Works anytime, even with the window closed. The wake word is detected *offline*; when it is only half sure it heard its name, it double-checks that one phrase with speech recognition. Nothing else leaves the laptop until you say it. |
+| Say **"Hey Jarvis, …"** (or just **"Jarvis, …"**) | Works anytime, even with the window closed. The wake word is detected *offline*; when it is only half sure it heard its name, it double-checks that one phrase with the offline Whisper model on this laptop (only a fairly confident score that Whisper rejects gets a second opinion online; `JARVIS_WAKE_CHECK=cloud` checks online first). Nothing else leaves the laptop until you say it. |
 | **Ctrl+Alt+J** anywhere | Talk now (also interrupts JARVIS if it's speaking). |
 | Click the orb or 🎤 | Same as Ctrl+Alt+J. |
 | Type in the box | Same as speaking. |
 | Keep talking | After it answers a spoken command, JARVIS chimes and listens ~8 s for your next one: no "Hey Jarvis" needed. Say **"that's all"** / **"thanks"** (or just stay quiet) to end the conversation. In this mode it ignores filler ("so yeah", "you know"), other people's voices and talk that isn't meant for it; they can still say "Hey Jarvis". |
-| Talk over it | Just start talking while JARVIS is speaking (reading messages, answering...): it goes quiet and listens to what you say. It compares what the mic hears with what it is playing, so a normal voice is enough; it also leaves a short breath between sentences to listen in. If what it "heard" turns out to be its own words coming back from the speakers, it ignores them and finishes its sentence. "Hey Jarvis" works while it talks too. |
+| Talk over it | Just start talking while JARVIS is speaking (reading messages, answering...): it goes quiet and listens to what you say. It compares what the mic hears with what it is playing, so a normal voice is enough; it also leaves a short breath between sentences to listen in. If what it "heard" turns out to be its own words coming back from the speakers, it ignores them and finishes its sentence. Other people talking, the TV and filler don't count: if Voice ID says the voice isn't yours, JARVIS carries on unless they say "Jarvis" or "stop". "Hey Jarvis" works while it talks too. |
 | Ask something new | A new spoken or typed request **drops** whatever JARVIS was in the middle of and does the new one (scheduled routines and requests from your phone still run afterwards). |
 | Say **"stop"** / press **Esc** / ■ | Stops speaking and cancels the current task. |
 
@@ -497,6 +497,7 @@ pythonw jarvis.py                  open the window
 pythonw jarvis.py --background     start hidden in the tray
 pythonw jarvis.py --ask "open chrome"   send a command to the running JARVIS (handy for shortcuts)
 pythonw jarvis.py --desk           open the holo desk (starts JARVIS in the tray if it isn't running)
+python jarvis.py --quit            close the running JARVIS cleanly (to restart it: --quit, then start_jarvis.bat)
 ```
 
 ## Tests and history
