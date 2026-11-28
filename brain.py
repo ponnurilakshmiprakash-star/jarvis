@@ -40,8 +40,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from openai import (APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, Timeout,
@@ -393,6 +396,80 @@ def check_local(route: Route):
         log.info("local brain ready: %s (%s)", route.model, ", ".join(caps))
     except Exception as e:
         log.info("local brain unavailable (Ollama not installed or not running): %s", e)
+        route.down_until = time.time() + 120
+
+
+# ---------- OmniRoute: a free gateway on this laptop (npm install -g omniroute) ----------
+_omniroute_started = 0.0
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
+
+
+def _omniroute_cmd() -> list[str] | None:
+    """node + OmniRoute's own entry script, as npm installed it."""
+    node = shutil.which("node")
+    script = Path(os.path.expandvars(r"%APPDATA%\npm\node_modules\omniroute\bin\omniroute.mjs"))
+    return [node, str(script), "serve"] if node and script.exists() else None
+
+
+def helper_env(extra: dict | None = None) -> dict:
+    """Environment for a helper program: JARVIS's own keys and tokens (loaded from .env) are left out."""
+    env = {k: v for k, v in os.environ.items() if not _SECRET_NAME.search(k)}
+    env.update(extra or {})
+    return env
+
+
+def _is_loopback(url: str) -> bool:
+    return (urllib.parse.urlparse(url).hostname or "") in ("localhost", "127.0.0.1", "::1")
+
+
+def start_omniroute(url: str) -> bool:
+    """Start the OmniRoute gateway in the background, reachable from this laptop only (at most once a minute).
+    Its settings live in ~/.omniroute/.env; the dashboard (http://localhost:20128) is where providers are added."""
+    global _omniroute_started
+    cmd = _omniroute_cmd()
+    if not cmd or not _is_loopback(url) or time.time() - _omniroute_started < 60:
+        return False
+    _omniroute_started = time.time()
+    port = str(urllib.parse.urlparse(url).port or 20128)
+    data = Path.home() / ".omniroute"
+    data.mkdir(exist_ok=True)
+    log.info("starting OmniRoute for the omniroute brain route (port %s)", port)
+    subprocess.Popen(cmd, cwd=str(data), env=helper_env({"OMNIROUTE_SERVER_HOST": "127.0.0.1", "HOST": "127.0.0.1",
+                                                          "PORT": port, "OMNIROUTE_NO_UPDATE_NOTIFIER": "1"}),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS, close_fds=True)
+    return True
+
+
+def _omniroute_status(route: Route) -> int | None:
+    """HTTP status of GET /models with JARVIS's key (200 = ready, 401/403 = key refused), None = not running."""
+    req = urllib.request.Request(str(route.client.base_url).rstrip("/") + "/models",
+                                 headers={"Authorization": f"Bearer {route.client.api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return None
+
+
+def check_omniroute(route: Route, wait: float = 60.0):
+    """At startup: start OmniRoute if it isn't running, then check it accepts JARVIS's key."""
+    status = _omniroute_status(route)
+    if status is None and start_omniroute(str(route.client.base_url)):
+        deadline = time.time() + wait
+        while status is None and time.time() < deadline:
+            time.sleep(2)
+            status = _omniroute_status(route)
+    if status == 200:
+        log.info("OmniRoute ready (%s)", route.label)
+    elif status in (401, 403):
+        log.warning("OmniRoute refused JARVIS's key: make an API key in its dashboard and put it in .env as "
+                    "OMNIROUTE_API_KEY")
+        route.down_until = time.time() + 600
+    else:
+        log.info("OmniRoute unavailable (%s)", "not running" if status is None else f"HTTP {status}")
         route.down_until = time.time() + 120
 
 
@@ -796,6 +873,9 @@ class Brain:
         for r in self.routes:
             if r.local:
                 threading.Thread(target=check_local, args=(r,), name="local-brain", daemon=True).start()
+        omni = next((r for r in self.routes if r.name == "omniroute"), None)
+        if omni is not None:  # start the gateway on this laptop if it isn't running yet
+            threading.Thread(target=check_omniroute, args=(omni,), name="omniroute", daemon=True).start()
 
     def _allowed(self, tool_list: list) -> list:
         if self.allowed_tools is None:

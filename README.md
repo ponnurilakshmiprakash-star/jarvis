@@ -381,13 +381,24 @@ JARVIS chains free providers and switches automatically when one is busy or rate
 | Groq | Yes, no card | Very fast backup brain, a backup that can see the screen (Qwen), and backup speech recognition (Whisper) | https://console.groq.com/keys |
 | OpenRouter | Yes (~50 requests/day) | Last-resort backup | https://openrouter.ai/keys |
 | Mistral | **No longer free** (paid plans only since November 2026) | Optional backup if you already pay for it | https://console.mistral.ai/api-keys |
+| OmniRoute | Yes (free, runs on this laptop) | One address for many providers' free tiers, with its own fallback between them | see below |
 
-Order JARVIS tries: Gemini Lite → Gemini → Groq → Groq Qwen → Gemini 3.1 Flash Lite → Mistral (if paid) → OpenRouter
-→ the offline brain on this laptop. While it is working with a screenshot it tries the models that can see first.
+Order JARVIS tries: Gemini Lite → Gemini → Groq → Groq Qwen → Gemini 3.1 Flash Lite → Mistral (if paid) → OmniRoute
+→ OpenRouter → the offline brain on this laptop. While it is working with a screenshot it tries the models that can see first.
 If a model hasn't answered within 2.5 s, JARVIS also asks the next provider and uses whichever answers first
 (`JARVIS_HEDGE_SECONDS`).
 
 Paste them after the `=` in `.env` (`GROQ_API_KEY=`, `OPENROUTER_API_KEY=`) and restart JARVIS.
+
+**OmniRoute** (free gateway, installed with `npm install -g omniroute`; its settings are in `%USERPROFILE%\.omniroute\.env`,
+set so only this laptop can reach it and every request needs a key). JARVIS starts it by itself once
+`OMNIROUTE_API_KEY` is in `.env`; to set it up the first time run `omniroute serve` and open http://localhost:20128:
+1. Choose the dashboard password in the first-run wizard.
+2. Add providers you sign up for yourself with free API keys. Don't add the "no key needed" pools or subscription
+   logins: JARVIS's requests can contain your messages, so they should only go to providers you have an account with.
+3. Make a combo named `jarvis` from those providers (fallback order), and an API key.
+4. Put the key in JARVIS's `.env` as `OMNIROUTE_API_KEY=` and restart JARVIS (`python jarvis.py --quit`, then
+   start_jarvis.bat). The log then says "OmniRoute ready".
 Voice output uses Microsoft's free neural voices (edge-tts); weather uses Open-Meteo; news uses Google News RSS;
 web search uses DuckDuckGo. None of those need keys.
 

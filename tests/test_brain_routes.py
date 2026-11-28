@@ -48,5 +48,46 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(str(routes[0].client.base_url).rstrip("/"), "http://127.0.0.1:9999/v1")
 
 
+class OmniRouteStartTests(unittest.TestCase):
+    def test_helper_env_leaves_out_keys_and_tokens(self):
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "x", "TELEGRAM_BOT_TOKEN": "y", "SOME_SECRET": "z",
+                                          "PATH_EXTRA": "keep"}):
+            env = brain.helper_env({"PORT": "20128"})
+        for gone in ("GROQ_API_KEY", "TELEGRAM_BOT_TOKEN", "SOME_SECRET"):
+            self.assertNotIn(gone, env)
+        self.assertEqual(env["PATH_EXTRA"], "keep")
+        self.assertEqual(env["PORT"], "20128")
+
+    def test_only_starts_for_this_laptop(self):
+        self.assertTrue(brain._is_loopback("http://localhost:20128/v1"))
+        self.assertTrue(brain._is_loopback("http://127.0.0.1:20128/v1"))
+        self.assertFalse(brain._is_loopback("https://example.com/v1"))
+        with mock.patch.object(brain, "_omniroute_cmd", return_value=["node", "x.mjs", "serve"]), \
+                mock.patch.object(brain.subprocess, "Popen") as popen, \
+                mock.patch.object(brain, "_omniroute_started", 0.0):
+            self.assertFalse(brain.start_omniroute("https://example.com/v1"))
+            popen.assert_not_called()
+
+    def test_start_passes_localhost_only_settings(self):
+        with mock.patch.object(brain, "_omniroute_cmd", return_value=["node", "x.mjs", "serve"]), \
+                mock.patch.object(brain.subprocess, "Popen") as popen, \
+                mock.patch.object(brain, "_omniroute_started", 0.0), \
+                mock.patch.dict(os.environ, {"GROQ_API_KEY": "x"}):
+            self.assertTrue(brain.start_omniroute("http://localhost:20999/v1"))
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual((env["OMNIROUTE_SERVER_HOST"], env["HOST"], env["PORT"]), ("127.0.0.1", "127.0.0.1", "20999"))
+        self.assertNotIn("GROQ_API_KEY", env)
+
+    def test_status_is_none_when_nothing_listens(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()  # a port nobody is listening on
+        route = brain.Route("omniroute", brain.OpenAI(api_key="k", base_url=f"http://127.0.0.1:{port}/v1"), "jarvis",
+                            False)
+        self.assertIsNone(brain._omniroute_status(route))
+
+
 if __name__ == "__main__":
     unittest.main()
