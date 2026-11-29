@@ -153,13 +153,24 @@ def script(hook="A qubit isn't a spinning coin.", title="How Quantum Superpositi
 
 
 NOTES = [{"title": "Superposition basics", "url": "https://example.org/q", "text": "A qubit holds two states."}]
+PROFILE = """## Who I am talking to
+Curious phone users.
+
+## Words I never use
+massive, insane, mind-blowing, "the secret", magic or
+magically, "dive in", "in this video", "you won't believe". Never "actually", "literally" or "just" as filler.
+"Most people miss" at most once a video.
+
+## My format
+Shorts."""
 
 
 class PolishTest(unittest.TestCase):
     def setUp(self):
-        self.saved = {n: getattr(ys, n) for n in ("_complete", "_key")}
+        self.saved = {n: getattr(ys, n) for n in ("_complete", "_key", "_voice_profile")}
         self.keys = {}
         ys._key = lambda name: self.keys.get(name, "")
+        ys._voice_profile = lambda: PROFILE  # not the owner's own file
         self.asked = []
         self.reply = ""
 
@@ -236,6 +247,54 @@ class PolishTest(unittest.TestCase):
         self.assertFalse(pkg["rewrite"])
         self.assertIn("hook", pkg["changed"])
 
+    def test_banned_words_come_from_the_voice_profile(self):
+        hard, filler = ys._banned()
+        for w in ("massive", "mind-blowing", "the secret", "magic", "magically", "dive in", "you won't believe"):
+            self.assertIn(w, hard)
+        self.assertEqual(filler, ["actually", "literally", "just"])
+        self.assertNotIn("most people miss", " ".join(hard))  # a limit, not a ban
+        self.assertEqual(ys._hits("This mind blowing chip is MASSIVE.", hard), ["massive", "mind-blowing"])
+        self.assertEqual(ys._hits("Unlock your phone with a secret key and magical glue.", hard), [])
+
+    def test_banned_words_are_rewritten(self):
+        data = script(title="How Quantum Superposition Actually Works")
+        data["scenes"][1]["narration"] = "So what is this massive machine doing while nobody is looking at it?"
+        clean = script(title="How Quantum Superposition Works")
+        clean["scenes"][1]["narration"] = "So what is this machine doing while nobody is looking at it?"
+        self.reply = json.dumps(clean)
+        style = ys._style_check(data, NOTES, "quantum")
+        self.assertEqual(style, {"found": ["actually", "massive"], "left": [], "rewritten": True})
+        self.assertIn('"massive"', self.asked[0])
+        self.assertEqual(data["title"], "How Quantum Superposition Works")
+        self.assertNotIn("massive", data["scenes"][1]["narration"])
+        self.asked.clear()
+        self.assertEqual(ys._style_check(script(title="How Quantum Superposition Works"), NOTES, "quantum"), {})
+        self.assertEqual(self.asked, [])
+
+    def test_a_failed_or_worse_style_rewrite_keeps_the_script(self):
+        data = script(hook="You won't believe what a qubit really does.")
+        self.reply = RuntimeError("no model answered")
+        self.assertFalse(ys._style_check(data, NOTES, "quantum")["rewritten"])
+        self.assertEqual(data, script(hook="You won't believe what a qubit really does."))
+        worse = script(hook="You won't believe this massive qubit.")
+        self.reply = json.dumps(worse)
+        self.assertFalse(ys._style_check(data, NOTES, "quantum")["rewritten"])
+        self.assertEqual(data["scenes"][0]["narration"], "You won't believe what a qubit really does.")
+        short = script()
+        short["scenes"] = short["scenes"][:1] + [{"narration": "Only one more.", "search": "x", "image_prompt": "x"}] * 2
+        self.reply = json.dumps(short)  # a different number of scenes: not kept
+        self.assertFalse(ys._style_check(data, NOTES, "quantum")["rewritten"])
+
+    def test_the_pack_never_picks_a_banned_word(self):
+        options = {"hooks": ["You waste years picturing a massive spinning coin. Why does nobody tell you?"],
+                   "titles": ["The Secret of Quantum Superposition", "Quantum Superposition Is Literally a Blend"],
+                   "thumbs": ["NOT A COIN"]}
+        data = script(hook="You waste years picturing a spinning coin. Why does nobody tell you it is wrong?")
+        ys._polish(data, NOTES, options)
+        self.assertNotIn("massive", data["scenes"][0]["narration"])
+        self.assertNotIn("Secret", data["title"])
+        self.assertNotIn("Literally", data["title"])
+
     def test_write_script_asks_for_options_off_the_formulas(self):
         tmp = Path(tempfile.mkdtemp(prefix="jarvis-ytagent-prompt-"))
         saved = {n: getattr(ys, n) for n in ("_gather", "studio_dir", "STATE_FILE")}
@@ -275,7 +334,8 @@ class PolishTest(unittest.TestCase):
                 [dict(NOTES[0], kind="web")], "https://example.org/q Superposition basics")
             ys.studio_dir = lambda: tmp
             ys.STATE_FILE = tmp / "state.json"
-            first = dict(script(), sources=[{"title": "Superposition basics", "url": "https://example.org/q"}])
+            first = dict(script(title="How Quantum Superposition Works"),
+                         sources=[{"title": "Superposition basics", "url": "https://example.org/q"}])
             replies = [json.dumps(first), json.dumps({"hook": "You probably picture a spinning coin, but that is "
                                                               "why qubits confuse you.",
                                                       "title": "How Quantum Superposition Actually Works",

@@ -530,6 +530,14 @@ Thumbnail text: {thumb}
 Narration (scene 1 is the hook):
 {narration}"""
 
+STYLE_PROMPT = """The channel's voice profile bans these words and phrases, and this script uses them: {words}
+Rewrite only the sentences (and the title, thumbnail text or description) that contain them, in plain, concrete words:
+keep each sentence's meaning, facts and length, and keep everything else exactly as it is. Reply with the whole JSON
+object again, nothing else.
+
+Script JSON:
+{script}"""
+
 
 def _parse_json(text: str) -> dict:
     text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip())
@@ -611,6 +619,74 @@ def _numbers(text: str) -> set[str]:
     return set(re.findall(r"\d+(?:[.,]\d+)*", text))
 
 
+def _banned() -> tuple[list[str], list[str]]:
+    """The voice profile's "Words I never use": (words and phrases banned everywhere, filler words banned in titles).
+    A sentence there that says "at most" sets a limit, not a ban, and is skipped."""
+    m = re.search(r"^##\s*Words I never use[^\n]*\n(.*?)(?=^##|\Z)", _voice_profile(), re.S | re.M | re.I)
+    hard, filler = [], []
+    for sentence in re.split(r"(?<=[.!])\s+", m.group(1).strip()) if m else []:
+        if re.search(r"\bat most\b", sentence, re.I):
+            continue
+        if re.search(r"\bas filler\b", sentence, re.I):
+            filler += [" ".join(w.lower().split()) for w in re.findall(r'"([^"]+)"', sentence)]
+            continue
+        for item in re.split(r",|\bor\b", sentence):
+            w = " ".join(item.strip().strip('".').strip().lower().split())
+            if w and len(w) <= 40 and not w.startswith("never"):
+                hard.append(w)
+    return hard, filler
+
+
+def _hits(text: str, words: list[str]) -> list[str]:
+    """Which of the words or phrases the text uses (whole words; 'mind-blowing' also matches 'mind blowing')."""
+    found = []
+    for w in words:
+        parts = [re.escape(p) for p in re.split(r"[\s-]+", w) if p]
+        if parts and re.search(r"(?<!\w)" + r"[\s-]+".join(parts) + r"(?!\w)", text, re.I):
+            found.append(w)
+    return found
+
+
+def _banned_in(data: dict, banned: tuple[list[str], list[str]]) -> list[str]:
+    hard, filler = banned
+    body = "\n".join([data["title"], data["thumbnail_text"], *(s["narration"] for s in data["scenes"]), data["outro"],
+                      data["description"]])
+    return sorted(set(_hits(body, hard) + _hits(data["title"], filler)))
+
+
+def _style_check(data: dict, references: list[dict], topic: str) -> dict:
+    """The voice profile's banned words, enforced: one rewrite of the sentences that use them, kept only if it uses
+    fewer, keeps every scene and the sources, and passes the overlap check. Changes data in place; returns what it
+    found ({} when the script is clean). Never stops the script."""
+    try:
+        banned = _banned()
+    except Exception as e:
+        log.warning("studio: banned words unavailable (%s)", e)
+        return {}
+    found = _banned_in(data, banned)
+    if not found:
+        return {}
+    keys = ("title", "thumbnail_text", "scenes", "outro", "description", "tags", "sources")
+    try:
+        reply = _complete(STYLE_PROMPT.format(words=", ".join(f'"{w}"' for w in found),
+                                              script=json.dumps({k: data[k] for k in keys}, ensure_ascii=False)),
+                          max_tokens=6000, timeout=150)
+        new = _clean_script(_parse_json(reply), topic)
+    except Exception as e:
+        log.info("studio: banned-word rewrite skipped (%s)", type(e).__name__)
+        return {"found": found, "left": found, "rewritten": False}
+    left = _banned_in(new, banned)
+    if (len(new["scenes"]) != len(data["scenes"]) or (data["sources"] and not new["sources"])
+            or len(left) >= len(found) or not overlap(_script_text(new), references)["ok"]):
+        log.info("studio: banned-word rewrite not kept (still uses %s)", ", ".join(left) or "nothing")
+        return {"found": found, "left": found, "rewritten": False}
+    for k in keys:
+        data[k] = new[k]
+    log.info("studio: rewrote the sentences that used %s%s", ", ".join(found),
+             f" (still uses {', '.join(left)})" if left else "")
+    return {"found": found, "left": left, "rewritten": True}
+
+
 def _polish(data: dict, references: list[dict], options: dict | None = None) -> dict:
     """The youtube-agent pack on a Short's opening and packaging, the way its yt-script and yt-package modes work:
     hookscore.py scores the writer's hook options and title.py lints every title + thumbnail pairing, and the best are
@@ -627,9 +703,13 @@ def _polish(data: dict, references: list[dict], options: dict | None = None) -> 
     before = {"hook": hook["verdict"], "title": pair["score"]}
     original = (data["scenes"][0]["narration"], data["title"], data["thumbnail_text"])
     known = _numbers(_script_text(data) + " " + " ".join(str(r.get("text", "")) for r in references))
+    try:
+        banned = _banned()
+    except Exception:
+        banned = ([], [])
     options = options or {}
     hook, pair = _pick_best(data, hook, pair, options.get("hooks", []), options.get("titles", []),
-                            options.get("thumbs", []), known)
+                            options.get("thumbs", []), known, banned=banned)
     rewrite = hook["verdict"] < HOOK_MIN or any(k in TITLE_FLAGS for k, _ in pair["issues"])
     if rewrite:
         narration = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(data["scenes"], 1))
@@ -641,7 +721,7 @@ def _polish(data: dict, references: list[dict], options: dict | None = None) -> 
             log.info("studio: hook rewrite skipped (%s)", type(e).__name__)
             d = {}
         hook, pair = _pick_best(data, hook, pair, [d.get("hook")], [d.get("title")], [d.get("thumbnail_text")],
-                                known, margin=8)
+                                known, margin=8, banned=banned)
     now = (data["scenes"][0]["narration"], data["title"], data["thumbnail_text"])
     changed = [n for n, a, b in zip(("hook", "title", "thumbnail text"), now, original, strict=True) if a != b]
     if changed and not overlap(_script_text(data), references)["ok"]:
@@ -656,13 +736,15 @@ def _polish(data: dict, references: list[dict], options: dict | None = None) -> 
 
 
 def _pick_best(data: dict, hook: dict, pair: dict, hooks: list, titles: list, thumbs: list, known: set[str],
-               margin: int = 1) -> tuple[dict, dict]:
+               margin: int = 1, banned: tuple[list[str], list[str]] = ([], [])) -> tuple[dict, dict]:
     """Puts the best-scoring first line and title + thumbnail pairing into data; returns their scores. A new hook has
-    to beat the current one by margin; a new pairing has to lint better (the current one wins a tie)."""
+    to beat the current one by margin; a new pairing has to lint better (the current one wins a tie). A candidate
+    with a number the script and notes don't have, or a word the voice profile bans, never counts."""
     import yt_agent
 
-    def fair(text: str) -> bool:
-        return bool(text) and _numbers(text) <= known
+    def fair(text: str, title: bool = False) -> bool:
+        return (bool(text) and _numbers(text) <= known and not _hits(text, banned[0])
+                and not (title and _hits(text, banned[1])))
 
     for h in hooks:
         h = _plain(h, 200)
@@ -671,7 +753,7 @@ def _pick_best(data: dict, hook: dict, pair: dict, hooks: list, titles: list, th
             if scored["verdict"] >= hook["verdict"] + margin:
                 data["scenes"][0]["narration"], hook = h, scored
     tl = [data["title"]] + [t for t in (re.sub(r"[<>]", "", _plain(x, 95)) for x in titles if x)
-                            if fair(t) and len(t) <= 70]
+                            if fair(t, title=True) and len(t) <= 70]
     th = [data["thumbnail_text"]] + [t for t in (_plain(x, 40) for x in thumbs if x)
                                      if fair(t) and 1 <= len(t.split()) <= 4]
     best = (pair, data["title"], data["thumbnail_text"])
@@ -762,10 +844,17 @@ def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = ""
         raise StudioError(f"Refused: even after rewriting, the script copies wording from {check['source']} "
                           f"({check['shared']} shared 8-word runs). Nothing was saved; try another topic or angle.")
     options = data.pop("options", None)
+    changed = False
+    if language().lower() == "english":  # the voice profile's banned words (English) on every script, long ones too
+        style = _style_check(data, references, topic)
+        if style:
+            data["style"] = style
+            changed = style["rewritten"]
     if pack:
         data["package"] = _polish(data, references, options)
-        if data["package"].get("changed"):
-            check = overlap(_script_text(data), references)
+        changed = changed or bool(data["package"].get("changed"))
+    if changed:
+        check = overlap(_script_text(data), references)
     known = {n["url"] for n in notes if n["url"]} | set(re.findall(r"https?://\S+", results))
     data["sources"] = [s for s in data["sources"] if s["url"] in known] or \
         [{"title": n["title"], "url": n["url"]} for n in notes if n["kind"] == "web"]
@@ -2002,8 +2091,9 @@ REVIEW_PROMPT = """You are the standards editor of a YouTube channel about {nich
 automatically, with nobody else checking it. Check the script and reply with ONLY a JSON object:
 {{"ok": true or false, "problems": ["each serious problem in one short sentence"]}}
 Set ok to false only for serious problems: a claim that is likely false or misleading, a made-up number or quote,
-medical, legal or financial advice, hateful, sexual or dangerous content, or a title or hook the video doesn't deliver.
-Style preferences are not problems.
+medical, legal or financial advice, hateful, sexual or dangerous content, a title or hook the video doesn't deliver, a
+title or description that says something is available or happening now when the script describes research, a
+prototype or a plan, or a description that misstates what the video is about. Style preferences are not problems.
 
 Title: {title}
 Narration:
