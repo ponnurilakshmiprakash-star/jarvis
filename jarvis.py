@@ -392,7 +392,9 @@ class JarvisApp:
                                              idle_seconds=telegram_bot.idle_seconds,
                                              on_call_change=lambda on: self.ui_q.put(("on_call", on)),
                                              busy=lambda: (self.busy or self.ears.listening or self.speaker.busy
-                                                           or bool(self.pending_confirm or self.pending_last_chance)))
+                                                           or bool(self.pending_confirm or self.pending_last_chance)
+                                                           or bool(self.playing.screen)))  # (no WhatsApp over a
+                                                                                           # full-screen film/game)
         bg_jobs.JOBS = bg_jobs.Jobs(notify=lambda t: self.ui_q.put(("info", t)))
         market.ALERT = lambda m: self.ui_q.put(("alert", (m, False)))     # price alerts
         marketing.NOTIFY = lambda t: self.ui_q.put(("info", t))           # follow-ups due

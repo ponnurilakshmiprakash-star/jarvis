@@ -58,7 +58,7 @@ _APPS = [(re.compile(p, re.I), name) for p, name in [
     (r"WhatsApp", "WhatsApp"), (r"Telegram", "Telegram"), (r"YourPhone", "Phone"), (r"Instagram", "Instagram"),
     (r"Messenger|Facebook", "Messenger"), (r"Signal", "Signal"), (r"MSTeams|Teams", "Teams"),
     (r"Discord", "Discord"), (r"Slack", "Slack")]]
-_INVISIBLE = re.compile(r"[​-‏‪- ⁠-⁩﻿]")
+_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202f\u2060-\u2069\ufeff]")  # zero-width, bidi
 # Phone Link's copies of the phone's notifications: only chat apps count as messages
 _MIRROR = re.compile(r"YourPhoneNotifications_([\w.]+)")
 _CHAT_PACKAGES = {
@@ -534,12 +534,46 @@ def _bring_front(win) -> bool:
         if win32gui.GetForegroundWindow() == hwnd:
             return True
         time.sleep(0.1)
+    if _force_foreground(hwnd):
+        return True
     try:
         win.SetActive()
     except Exception:
         pass
     time.sleep(0.2)
     return win32gui.GetForegroundWindow() == hwnd
+
+
+def _force_foreground(hwnd: int) -> bool:
+    """Windows lets only the app in front choose the next foreground window, so a background program like JARVIS
+    is refused. Joining the front app's input for a moment is the usual way round it (no key presses)."""
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+    mine = win32api.GetCurrentThreadId()
+    theirs, joined = 0, False
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        front = win32gui.GetForegroundWindow()
+        theirs = win32process.GetWindowThreadProcessId(front)[0] if front else 0
+        if theirs and theirs != mine:
+            win32process.AttachThreadInput(mine, theirs, True)
+            joined = True
+        win32gui.BringWindowToTop(hwnd)
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception as e:
+        log.debug("WhatsApp to the front: %s", e)
+    finally:
+        if joined:
+            with contextlib.suppress(Exception):
+                win32process.AttachThreadInput(mine, theirs, False)
+    for _ in range(5):
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _click(win, ctrl) -> bool:
@@ -591,7 +625,22 @@ def _compose_text(win) -> str:
 
 def _open_title(win) -> str:
     """Name of the chat that is open right now, as its header shows it ('' if none). (The message box's own label
-    names the phone number for business accounts and unsaved contacts, so the header is the better source.)"""
+    names the phone number for business accounts and unsaved contacts, so the header is the better source.)
+    Only reads: a part of the window that vanished mid-read (WhatsApp redrawing the chat) is simply read again."""
+    from _ctypes import COMError
+    for attempt in range(3):
+        try:
+            return _read_open_title(win)
+        except COMError as e:
+            if attempt == 2:
+                raise
+            log.info("WhatsApp redrew while JARVIS read the chat title (%s); reading again", e.args[1] if
+                     len(e.args) > 1 else e)
+            time.sleep(0.4)
+    return ""
+
+
+def _read_open_title(win) -> str:
     auto = _auto()
     c = _compose(win)
     if not c.Exists(0.3, 0.1):

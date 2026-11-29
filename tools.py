@@ -10,6 +10,7 @@ import ctypes
 import datetime as _dt
 import fnmatch
 import html as _html
+import inspect
 import io
 import json
 import os
@@ -1435,13 +1436,24 @@ def execute(name: str, args: dict):
     fn = FUNCTIONS.get(name)
     if fn is None:
         return f"Unknown tool {name}", True
+    args = {k: v for k, v in (args or {}).items() if v is not None}
     try:
-        args = {k: v for k, v in (args or {}).items() if v is not None}
-        return fn(**args), False
-    except TypeError as e:
+        inspect.signature(fn).bind(**args)
+    except TypeError as e:  # the AI's arguments don't fit (a TypeError inside the tool is a bug: logged below)
         return f"Bad arguments for {name}: {e}", True
+    except ValueError:
+        pass  # (no signature to check)
+    try:
+        return fn(**args), False
     except pyautogui.FailSafeException:
         return "Stopped: the mouse was moved into a screen corner (emergency stop).", True
     except Exception as e:  # report every tool failure back to the model instead of crashing
-        log.exception("tool %s failed", name)
+        if type(e) is RuntimeError or type(e).__name__ in _TOLD_ERRORS:  # "can't, because...": no stack trace
+            log.warning("tool %s: %s", name, str(e)[:300])
+        else:
+            log.exception("tool %s failed", name)
         return f"{type(e).__name__}: {e}", True
+
+
+# JARVIS's own "this can't be done because..." errors (named, so the modules needn't be imported here)
+_TOLD_ERRORS = {"GoogleError", "BrokerError", "MarketError", "ChatError", "PhoneError", "SiteError", "StudioError"}

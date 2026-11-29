@@ -73,6 +73,7 @@ PRIVATE_TOOLS = {"read_messages", "whatsapp_unread_chats", "whatsapp_read_chat",
 PARALLEL_SAFE = {"get_weather", "get_news", "web_search", "read_webpage", "check_email", "read_email", "get_calendar",
                  "search_files", "find_files", "list_files", "read_file", "system_info", "read_messages",
                  "search_past_conversations", "cloud_status", "deep_think", "analyze_data", "stock_market"}
+PHONE_SCREEN = "App in front: "  # how phone.screen_map's list of the phone's screen starts
 HEDGE_AFTER = float(os.environ.get("JARVIS_HEDGE_SECONDS", "").strip() or 2.5)
 HEDGE_AGAIN = 6.0  # still no answer this long after the last backup was asked: ask one more
 HEDGE_MAX = 3      # backups asked per request at most (they spend free-tier requests)
@@ -83,6 +84,7 @@ CLOUD_TIMEOUT = Timeout(60.0, connect=6.0)
 LOCAL_URL = "http://localhost:11434/v1"
 LOCAL_MODEL = "jarvis-local"   # qwen3.5:4b with a context window big enough for JARVIS's tools (setup.bat makes it)
 LOCAL_BASE_MODEL = "qwen3.5:4b"
+LOCAL_START_WAIT = 45.0  # seconds to wait for Ollama to answer after starting it
 OFFLINE_TOOLS = {"web_search", "read_webpage", "get_weather", "get_news", "search_web_in_browser", "play_youtube",
                  "check_email", "read_email", "send_to_phone", "connect_google", "recognize_song"}
 OFFLINE_HOLD = 90  # after a connection failure, go straight to the local brain for this many seconds
@@ -392,8 +394,15 @@ def check_local(route: Route):
         except OSError:
             if not start_ollama():
                 raise
-            time.sleep(4)
-            names = {m["name"] for m in _ollama_get(route, "/api/tags").get("models", [])}
+            deadline = time.time() + LOCAL_START_WAIT  # (just after sign-in the laptop is busy: Ollama is slow)
+            while True:
+                time.sleep(3)
+                try:
+                    names = {m["name"] for m in _ollama_get(route, "/api/tags", timeout=5).get("models", [])}
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise
         have = names | {n.removesuffix(":latest") for n in names}
         if route.model not in have:
             if route.model == LOCAL_MODEL and LOCAL_BASE_MODEL in have:
@@ -468,7 +477,7 @@ def _omniroute_status(route: Route) -> int | None:
         return None
 
 
-def check_omniroute(route: Route, wait: float = 60.0):
+def check_omniroute(route: Route, wait: float = 150.0):  # (it took ~70 s just after sign-in on 2026-11-29)
     """At startup: start OmniRoute if it isn't running, then check it accepts JARVIS's key."""
     status = _omniroute_status(route)
     if status is None and start_omniroute(str(route.client.base_url)):
@@ -1500,13 +1509,20 @@ class Brain:
         raise errors.get(route.label) or next(iter(errors.values()))
 
     def _compact(self):
-        """Keep the context small: only the newest screenshot stays, and very old turns are dropped."""
+        """Keep the context small: only the newest screenshot and the two newest phone screen lists stay (older
+        lists are out of date: their refs change every time), and very old turns are dropped."""
         seen_image = False
+        screens = 0
         for m in reversed(self.messages):
             if m.get("role") == "user" and isinstance(m.get("content"), list):
                 if seen_image:
                     m["content"] = "[an earlier screenshot was here]"
                 seen_image = True
+            elif m.get("role") == "tool" and isinstance(m.get("content"), str) and PHONE_SCREEN in m["content"]:
+                screens += 1
+                if screens > 2:
+                    done = m["content"].split(PHONE_SCREEN, 1)[0].removesuffix("Screen now:\n").rstrip()
+                    m["content"] = (done + "\n\n" if done else "") + "[the phone's screen at that time was listed here]"
         if len(self.messages) > 70:
             turns = [i for i, m in enumerate(self.messages)
                      if m.get("role") == "user" and isinstance(m.get("content"), str)

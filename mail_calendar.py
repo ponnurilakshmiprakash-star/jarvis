@@ -332,17 +332,34 @@ class CalendarAlerts:
         self._stop.set()
 
     def _loop(self):
+        offline = False
         while not self._stop.wait(60):
             if not (ICS_URLS or _gcal()):
                 continue
             try:
                 now = _dt.datetime.now().astimezone()
-                for ev in events(now, now + _dt.timedelta(minutes=ALERT_MINUTES + 1)):
-                    if ev["all_day"] or ev["uid"] in self.said or ev["start"] < now:
-                        continue
-                    self.said.add(ev["uid"])
-                    mins = max(1, round((ev["start"] - now).total_seconds() / 60))
-                    where = f" in {ev['where']}" if ev["where"] else ""
-                    self.alert(f"{ev['title']}{where} starts in {mins} minute{'s' if mins != 1 else ''}.")
+                upcoming = events(now, now + _dt.timedelta(minutes=ALERT_MINUTES + 1))
+            except (OSError, google.GoogleError) as e:
+                if isinstance(e, OSError) or "can't reach" in str(e):  # no internet: once, not every minute
+                    if not offline:
+                        log.info("calendar alerts paused: %s", e)
+                    offline = True
+                else:
+                    log.warning("calendar alerts failed: %s", e)
+                continue
             except Exception:
                 log.exception("calendar alerts failed")
+                continue
+            if offline:
+                log.info("calendar alerts back")
+                offline = False
+            for ev in upcoming:
+                if ev["all_day"] or ev["uid"] in self.said or ev["start"] < now:
+                    continue
+                self.said.add(ev["uid"])
+                mins = max(1, round((ev["start"] - now).total_seconds() / 60))
+                where = f" in {ev['where']}" if ev["where"] else ""
+                try:
+                    self.alert(f"{ev['title']}{where} starts in {mins} minute{'s' if mins != 1 else ''}.")
+                except Exception:
+                    log.exception("calendar alert failed")

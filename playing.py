@@ -50,16 +50,40 @@ def notification_state() -> int:
     return state.value
 
 
+_mgr = None          # the speakers' audio session manager: finding it is the slow part (~20 ms), so it's kept
+_mgr_at = 0.0
+_names: dict[int, str] = {}
+MGR_REFRESH = 30.0   # seconds before it's found again (headphones plugged in, Bluetooth: another default device)
+
+
 def loud_apps(skip_pids: set[int]) -> list[str]:
-    """Names of the apps making sound right now (not JARVIS, not Windows' system sounds)."""
-    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+    """Names of the apps making sound right now (not JARVIS, not Windows' system sounds). About 1 ms a look.
+    Call it from one thread (the manager belongs to the thread that made it)."""
+    global _mgr, _mgr_at
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation, IAudioSessionControl2
+    if _mgr is None or time.time() - _mgr_at > MGR_REFRESH:
+        _mgr, _mgr_at = AudioUtilities.GetAudioSessionManager(), time.time()
+        _names.clear()  # (process ids get reused)
+    if _mgr is None:
+        return []
+    try:
+        sessions = _mgr.GetSessionEnumerator()
+        count = sessions.GetCount()
+    except Exception:
+        _mgr = None  # the device went away: find it again next time
+        raise
     out = []
-    for s in AudioUtilities.GetAllSessions():
-        if not s.Process or s.ProcessId in skip_pids:
-            continue
+    for i in range(count):
         try:
-            if s._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue() > LOUD:
-                out.append(s.Process.name())
+            ctl = sessions.GetSession(i).QueryInterface(IAudioSessionControl2)
+            pid = ctl.GetProcessId()
+            if not pid or pid in skip_pids:  # (0: Windows' system sounds)
+                continue
+            if ctl.QueryInterface(IAudioMeterInformation).GetPeakValue() > LOUD:
+                if pid not in _names:
+                    import psutil
+                    _names[pid] = psutil.Process(pid).name()
+                out.append(_names[pid])
         except Exception:
             continue
     return out

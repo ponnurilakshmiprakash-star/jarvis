@@ -1283,7 +1283,7 @@ def notifications(dump: str, limit: int = 10) -> list[str]:
         if flags and int(flags.group(1), 16) & (0x2 | 0x40 | 0x200):  # ongoing, foreground service, group summary
             continue
 
-        def extra(name):
+        def extra(name, block=block):
             m = re.search(rf"^\s*android\.{name}=\w+ \((.*)\)\s*$", block, re.M)
             return m.group(1).strip() if m else ""
         title, text = extra("title"), extra("bigText") or extra("text")
