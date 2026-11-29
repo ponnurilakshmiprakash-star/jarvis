@@ -241,7 +241,9 @@ video. The studio needs FFmpeg (`winget install -e --id Gyan.FFmpeg`); JARVIS as
 | Files | "find my resume PDF", "what's in Downloads?", "make notes.txt on my desktop", "delete old.zip" (goes to the Recycle Bin) |
 | System | "battery and RAM?", "install VLC", "what Wi-Fi am I on?", "lock the PC", "shut down" |
 | Screen control | "click the search bar and type hello": it takes screenshots, clicks, types and checks the result |
-| Memory | "my name is …", "I live in Chennai", "call me boss": it remembers across restarts ("forget that I …" to remove) |
+| Memory | "my name is …", "I live in Chennai", "call me boss": it remembers across restarts ("forget that I …" to remove), and it learns lasting facts from your conversations by itself. "What did we talk about last month?", "what do you know about my exam?": every conversation is kept, with a summary of each day (see Memory, setup advice and self-review) |
+| Automation advice | "what should I automate?", "recommend some routines": JARVIS Setup looks at what you ask often and when, and suggests routines, watchers, skills and connections, with the exact words to set each up |
+| Self-review | "review your observations", "what have you noticed?": the task observer lists where JARVIS fell short (your corrections, repeated requests, errors, slow answers) and proposes fixes you approve |
 | Routines | "remind me in 20 minutes to drink water", "every weekday at 9 give me a briefing with weather and news", "what routines do I have?" |
 | Reading the screen | "what does this error say?", "click Save", "click the second Download button": Windows' built-in OCR reads the screen offline in a fraction of a second |
 | Documents | "summarise notes.pdf", "what's in my resume.docx?", "read slides.pptx" (PDF, Word, PowerPoint, text) |
@@ -489,6 +491,40 @@ voice again, or lower `JARVIS_VOICE_ID_THRESHOLD` (default 0.45).
 - **Welcome back**: when you return after 5+ minutes away, it greets you and sums up what you missed: messages and
   calls (who, not what), reminders and alerts. No camera needed. "Turn off welcome back" to stop it.
 
+## Memory, setup advice and self-review
+
+**It remembers everything.** Every conversation with you is kept on the laptop for good
+(`data/conversations.jsonl`; `JARVIS_HISTORY_DAYS=N` keeps only the last N days). The memory keeper
+(`memory_keeper.py`) reads new conversations while JARVIS is idle (after 10 new exchanges, or 3 hours after the
+oldest unread one) and keeps what's worth knowing months later: facts about you, the people in your life, plans and
+dates, projects, decisions, likes and dislikes go to memory, marked "learnt", and a fact that has changed replaces the
+old one. It also writes a short summary of each day (`data/journal.json`), so "what did we do in October?" has an
+answer. The conversations from before the keeper existed are read too, a batch at a time. Each time you speak, older
+exchanges that share uncommon words with what you said come along to the AI, so JARVIS picks up a thread from weeks
+ago without being asked. With many facts, the prompt carries the ones you told it, those that match what you just
+said and the newest; "search_past_conversations" searches all of them. It never saves passwords, PINs, codes or
+card, bank, ID or phone numbers. `JARVIS_MEMORY_KEEPER=off` stops the learning; "forget that ..." removes a fact.
+
+**Headroom** ([github.com/chopratejas/headroom](https://github.com/chopratejas/headroom), Apache 2.0, `squeeze.py`)
+packs big tool results into fewer tokens before they go to the AI: a JSON list becomes a compact table (about 60%
+fewer tokens) with every row kept. It is lossless (its "agent" mode: nothing is ever dropped); logs, web pages and
+phone screens go as they are. It runs on the laptop, sends nothing and writes nothing to disk. `JARVIS_HEADROOM=off`
+turns it off.
+
+**JARVIS Setup** (adapted from Anthropic's Claude Code Setup plugin, Apache 2.0, in `jarvis-setup-skill\`;
+`setup_advisor.py` connects it). "What should I automate?": it builds a usage profile on the laptop (requests you
+repeat, how often and at what time, the tools used most, what's already set up) and recommends the top one or two
+routines, watchers, learnt skills, connections and settings, each with the evidence and the exact words to set it up.
+It only recommends; you pick.
+
+**Task observer** (adapted from Task Observer, "One Skill to Rule Them All", by Eoghan Henn, CC BY 4.0, in
+`task-observer-skill\`; `task_observer.py`). JARVIS notes where it fell short: you correct it ("no, I meant..."), you
+say the same thing again, a tool fails, no model answers, or a request gets stuck or takes over 20 s
+(`data/observations.jsonl`). "Review your observations" groups them and proposes small fixes, each with its evidence;
+nothing changes until you say yes. Fixes JARVIS can make itself (a fact, a routine, a watcher, a skill) it makes with
+its normal tools; code changes go to `data/observer_report.md` for Claude Code. `JARVIS_TASK_OBSERVER=off` turns it
+off.
+
 ## Permissions — "if I ask, do it; if I don't, don't"
 Default `JARVIS_CONFIRM=commanded`:
 - Anything **you** ask for (spoken or typed, or a routine you set up) runs with **no popups**.
@@ -616,9 +652,14 @@ and the conversation archive run locally.
 - **JARVIS Cloud** (only if you set it up) runs in your own Google account: it keeps your Telegram bot token, your
   chat ID, your Gemini key, your city and your deadline list there, reads your Google Drive and Calendar (read-only)
   to answer you, and sends your Telegram messages to Gemini. Nobody else's chat is answered.
- The archive (`data/conversations.jsonl`, 180 days, `JARVIS_HISTORY_DAYS`) never stores exchanges that read
-or sent messages, email or the calendar, nor anything said by a voice that isn't yours. "Forget our conversations"
-deletes it; `JARVIS_CONVERSATION_ARCHIVE=off` stops it. The Telegram bot answers only the chat you paired.
+ The archive (`data/conversations.jsonl`, kept for good unless `JARVIS_HISTORY_DAYS` is set) never stores
+exchanges that read or sent messages, email or the calendar, nor anything said by a voice that isn't yours. "Forget
+our conversations" deletes it and the day summaries; `JARVIS_CONVERSATION_ARCHIVE=off` stops it.
+- **Memory keeper, JARVIS Setup and the task observer**: the memory keeper sends archived exchanges (up to 40 at a
+  time, with your saved facts) to the same free AI models that answer you, to pick out facts and write day summaries.
+  JARVIS Setup sends a usage profile (your most repeated requests, tool counts, what's set up) when you ask for
+  recommendations. The task observer's notes stay on the laptop (words from message, email or calendar requests are
+  never kept) and go to the AI only when you ask for a review. Headroom runs entirely on the laptop. The Telegram bot answers only the chat you paired.
 
 ## Speed
 Everyday commands ("open Chrome", "volume 30", "next song", "what time is it") skip the AI entirely: see Talk to it.
@@ -689,5 +730,9 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `cloud.py` + `cloud/Code.gs` — JARVIS Cloud (the laptop side and the Google Apps Script)
 - `voice.py` — microphone, offline wake word, speech recognition, neural voice
 - `routines.py` — reminders and recurring tasks · `monitor.py` — proactive alerts · `memory.py` — long-term memory
+- `memory_keeper.py` — learns facts and day summaries from the conversation archive
+- `squeeze.py` — Headroom: lossless packing of big tool results
+- `setup_advisor.py` + `jarvis-setup-skill\` — JARVIS Setup, automation recommendations (adapted from Claude Code Setup)
+- `task_observer.py` + `task-observer-skill\` — the task observer: where JARVIS fell short, and fixes to approve
 - `safety.py` — permission policy · `settings.py` — paths, settings, logging
 - `data/` — your memory, routines, recent chat, settings, backups and `jarvis.log` (look here if something misbehaves)

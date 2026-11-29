@@ -53,6 +53,8 @@ from openai import (APIConnectionError, APIStatusError, APITimeoutError, Authent
 
 import tools
 import conversations
+import squeeze
+import task_observer
 import languages
 import messaging
 import settings
@@ -114,6 +116,14 @@ LOCAL_MAX_TOOLS = 8  # tool calls per request before the local model must answer
 # Someone whose voice isn't the owner's (voice ID) may only ask questions:
 GUEST_TOOLS = {"web_search", "read_webpage", "get_weather", "get_news", "wait", "deep_think",
                "play_youtube", "media_control", "set_volume", "search_web_in_browser"}
+STUCK_REPLY = "That took a lot of steps, so I paused."
+# Earlier exchanges that share uncommon words with the request ride along (conversations.related), for these:
+RECALL_ORIGINS = {"user", "follow_up", "telegram", "phone_app"}
+RECALL_NOTE = """
+# Earlier conversations that may be related
+Found automatically in the archive by matching words, so some may be beside the point: use them only if they help \
+with this request, and don't mention this note.
+"""
 GUEST_NOTE = """
 # The voice didn't match the owner's
 Voice ID didn't recognise this voice as your owner's: it may be someone else, or the owner far from the microphone. Be warm and genuinely helpful: answer any general question fully (facts, maths, explanations, advice, weather, news, the date and time), chat normally, and do the simple harmless things your tools allow (music and videos, volume, web searches). Never end the conversation or refuse to talk. Only two kinds of thing need the owner's voice: anything private about the owner (what you remember, messages, email, files, schedule, contacts) and anything that changes the laptop or acts for the owner (apps, files, messages, calls, settings, reminders). For those, say in one short sentence that it needs the owner's voice, and that if they are the owner they can say it again a little closer to the microphone. Keep everything family-friendly for them: the owner's permission for adult topics doesn't extend to other people.
@@ -606,9 +616,10 @@ just said it.
 What you know about the user:
 {memory}
 - When the user tells you something lasting about themselves (name, how they'd like to be addressed, city, job, \
-preferences, important people, habits), save it with remember, quietly.
+preferences, important people, habits), save it with remember, quietly. Facts marked (learnt) you picked up from past \
+conversations yourself, in the background; the owner told you the others.
 - Use what you know: their city for weather and news, their name, their tastes.
-- Past conversations are archived: when the user refers to something said before that isn't in this chat ("what did we talk about yesterday?", "that film you suggested last week", "what did I ask you this morning?"), look it up with search_past_conversations instead of guessing.
+- You remember every conversation: they're archived for good, with a short summary of each day. When the user refers to something said before that isn't in this chat ("what did we talk about yesterday?", "that film you suggested last month", "what did I ask you this morning?", "what do you know about my exam?"), look it up with search_past_conversations (it also searches every saved fact) instead of guessing.
 - {address_rule}
 
 # Routines and reminders
@@ -913,11 +924,14 @@ class Brain:
         self._used: list[str] = []             # every tool run for this request (the archive skips private ones)
         self._notes: collections.deque = collections.deque()  # exchanges done without the model (note_exchange)
         self.guest = False                     # this request came from a voice that isn't the owner's
+        self._query = ""                       # what the owner just said (picks the facts and earlier exchanges)
+        self._recall = ""                      # earlier exchanges that look related (conversations.related)
         self._request_no = 0
         self._extra: dict[str, int] = {}       # tools switched on with more_tools -> last request they stay for
         if self.worker:
             return
         log.info("brain routes: %s", ", ".join(r.label for r in self.routes))
+        squeeze.warm()  # Headroom loads in the background; tool results go as they are until it's ready
         for r in self.routes:
             if r.local:
                 threading.Thread(target=check_local, args=(r,), name="local-brain", daemon=True).start()
@@ -1000,6 +1014,8 @@ class Brain:
         text = self._prompt(when) + _live_state()
         if self.guest:
             text += GUEST_NOTE
+        elif self._recall and not local:  # (the local model keeps its prompt unchanged all day)
+            text += RECALL_NOTE + self._recall
         if local:
             if self.offline():
                 text = _LOOKUP_RULE.sub(OFFLINE_LOOKUP_RULE, text) + LOCAL_NOTE_OFFLINE
@@ -1011,7 +1027,7 @@ class Brain:
         return PROMPT.format(
             platform=platform.platform(), user=getpass.getuser(), now=now,
             memory=("(hidden: the person speaking now is not the owner)" if self.guest else
-                    self.memory.as_prompt() if self.memory else "(memory unavailable)"),
+                    self.memory.as_prompt(self._query) if self.memory else "(memory unavailable)"),
             routines=self.routines.list_text() if self.routines else "(none)",
             messages="(hidden)" if self.guest else messaging.prompt_context() or "(none)",
             language_rule=languages.reply_rule(),
@@ -1032,6 +1048,7 @@ class Brain:
             self.history.add("user", text)
             self.history.add("assistant", reply)
         conversations.record(text, reply, "user")
+        task_observer.answered(text, reply, "user", [], 0.0)  # so "no, I said Chrome" is seen as a correction
 
     # ---------- main loop ----------
     def ask(self, text: str, origin: str = "user", owner_voice: bool = False) -> str:
@@ -1058,6 +1075,10 @@ class Brain:
         if self.history:
             self.history.add("user", f"{tag}{text}")
         log.info("ask (%s): %s", origin, text)
+        self._query = text
+        self._recall = conversations.related(text) if origin in RECALL_ORIGINS else ""
+        task_observer.heard(text, origin)  # a correction of the last answer, or the same request again?
+        started = time.time()
         self._local_calls = []
         self._used: list[str] = []  # tools run for this request
         self._skip: set[str] = set()  # models that declined this request (refusal fallback)
@@ -1072,6 +1093,8 @@ class Brain:
             self.history.add("assistant", reply)
         if not self.cancelled.is_set() and origin != "background" and reply.strip() != "<silent>":
             conversations.record(text, reply, origin, self._used)
+            task_observer.answered(text, reply, origin, self._used, time.time() - started,
+                                   failed=self.last_failed, stuck=reply.startswith(STUCK_REPLY))
         return reply
 
     def _loop(self) -> str:
@@ -1150,6 +1173,8 @@ class Brain:
                 output, is_error = early.get(call.id) or tools.execute(call.function.name, args)
                 took = time.time() - started
                 self._used.append(call.function.name)
+                if is_error:
+                    task_observer.tool_failed(call.function.name, output, self.origin, self._query)
                 if call.function.name in PRIVATE_TOOLS:  # keep people's messages out of the log file
                     shown_args = {k: (f"<{len(str(v))} chars>" if _private_arg(k, v) else v) for k, v in args.items()}
                     shown_out = str(output)[:300].replace("\n", " | ") if call.function.name in (
@@ -1163,7 +1188,8 @@ class Brain:
                                           "content": output["note"] + " (image follows)"})
                     images.append(output)
                 else:
-                    self.messages.append({"role": "tool", "tool_call_id": call.id, "content": str(output)})
+                    self.messages.append({"role": "tool", "tool_call_id": call.id,  # (big ones packed: squeeze.py)
+                                          "content": squeeze.tool_result(call.function.name, str(output), self._query)})
 
             if images:  # OpenAI format: images ride in a user message, not a tool result
                 content = [{"type": "text", "text": images[-1].get("caption", "Here is what's on screen now:")}]
@@ -1172,7 +1198,7 @@ class Brain:
                         "url": f"data:{img['media_type']};base64,{img['__image__']}"}})
                 self.messages.append({"role": "user", "content": content})
 
-        return "That took a lot of steps, so I paused. Tell me if you'd like me to keep going."
+        return STUCK_REPLY + " Tell me if you'd like me to keep going."
 
     def _run_parallel(self, planned: list) -> dict:
         """Several read-only lookups in one turn run at the same time: {call id: (output, is_error)}."""

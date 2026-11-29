@@ -1090,7 +1090,11 @@ def set_language(language: str) -> str:
 
 def search_past_conversations(query: str = "", days: float = 30, date: str = "") -> str:
     import conversations
-    return conversations.search(query, days, date)
+    found = conversations.search(query, days, date)
+    facts = MEMORY.search(query, 8) if MEMORY is not None and query.strip() and not date else []
+    if facts:
+        found = "Saved facts that match:\n" + "\n".join(f"- {f['text']}" for f in facts) + "\n\n" + found
+    return found
 
 
 def forget_past_conversations(days: float = 0) -> str:
@@ -1330,7 +1334,7 @@ TOOLS = [
      "input_schema": _schema({"fact": S}, ["fact"])},
     {"name": "forget", "description": "Delete a remembered fact by its #number or by matching text.",
      "input_schema": _schema({"which": S}, ["which"])},
-    {"name": "search_past_conversations", "description": "Search earlier conversations with the user (archived on this laptop, beyond this chat): use when they refer to something said before ('what did we talk about yesterday?', 'that recipe you told me last week'). query = the topic in a few keywords (empty = just the most recent exchanges); days = how far back to look (default 30); or date = 'YYYY-MM-DD' for one day.",
+    {"name": "search_past_conversations", "description": "Search everything you remember from before this chat: every earlier conversation with the user (archived on this laptop for good), a summary of each day, and all saved facts. Use when they refer to something said before ('what did we talk about yesterday?', 'that recipe you told me last month', 'what do you know about my exam?'). query = the topic in a few keywords (empty = the day summaries and most recent exchanges); days = how far back to look (default 30; 365 or more for older things); or date = 'YYYY-MM-DD' for one day.",
      "input_schema": _schema({"query": S, "days": N, "date": S}, [])},
     {"name": "forget_past_conversations", "description": "Delete the archived conversations, only when the user asks: days=0 deletes everything, or only the last N days.",
      "input_schema": _schema({"days": N}, [])},

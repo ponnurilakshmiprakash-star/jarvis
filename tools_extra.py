@@ -318,6 +318,17 @@ def youtube_coach(action: str = "list", skill: str = "", text: str = "", thumb: 
     return yt_agent.coach(action, skill, text, thumb, path, transcript, duration, count, min_multiple)
 
 
+# ---------- JARVIS Setup and the task observer (adapted skill packs) ----------
+def jarvis_setup(action: str = "recommend", focus: str = "") -> str:
+    import setup_advisor
+    return setup_advisor.jarvis_setup(action, focus)
+
+
+def task_observer(action: str = "review", ids: str = "", text: str = "") -> str:
+    import task_observer as observer
+    return observer.task_observer(action, ids, text)
+
+
 # ---------- holo desk ----------
 def holo_desk(action: str = "open") -> str:
     desk = tools.DESK
@@ -422,6 +433,11 @@ TOOLS = [
                                              "yt-retention", "yt-shorts", "yt-seo", "yt-chapters", "yt-audit"),
                               "text": S, "thumb": S, "path": S, "transcript": S, "duration": N, "count": I,
                               "min_multiple": N}, ["action"])},
+    {"name": "jarvis_setup", "description": "JARVIS Setup (adapted from Anthropic's Claude Code Setup plugin): recommends automations from how the owner actually uses JARVIS: routines, watchers, learnt skills, skill packs, connections, background jobs, settings. Use when they ask what to automate or set up, how to get more out of JARVIS, or for recommendations. 'recommend' returns the instructions plus a usage profile built on this laptop (focus = one category, e.g. 'routines', for 3-5 ideas); follow them. Read-only: set nothing up until the owner picks one. 'profile' = just the usage profile; 'about'.",
+     "input_schema": _schema({"action": _enum("recommend", "profile", "about"), "focus": S}, [])},
+    {"name": "task_observer", "description": "Task observer (adapted from the Task Observer skill): JARVIS logs where it fell short (the owner's corrections, repeated requests, tool errors, failed, stuck or slow requests). 'review' (when the owner asks to review your observations, what you've noticed, or how you could do better) returns the instructions plus the grouped observations: propose small evidenced improvements and change nothing until the owner approves; 'report' (text = the approved proposals) saves code changes for Claude Code; 'resolve' (ids) marks observations dealt with; 'list'; 'forget' deletes them all (only when asked).",
+     "input_schema": _schema({"action": _enum("review", "list", "resolve", "report", "forget"), "ids": S,
+                              "text": S}, [])},
 ]
 
 FUNCTIONS = {
@@ -432,4 +448,5 @@ FUNCTIONS = {
     "background_task": background_task, "holo_desk": holo_desk, "stock_market": stock_market,
     "paper_trade": paper_trade, "broker": broker, "call_me": call_me, "marketing": marketing, "leads": leads,
     "website": website, "youtube_studio": youtube_studio, "youtube_coach": youtube_coach,
+    "jarvis_setup": jarvis_setup, "task_observer": task_observer,
 }

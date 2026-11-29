@@ -41,3 +41,4 @@ sounddevice
 pandas
 openpyxl
 matplotlib
+headroom-ai  # squeeze.py: lossless packing of big tool results (optional: JARVIS works without it)

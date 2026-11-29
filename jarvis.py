@@ -62,6 +62,7 @@ import phone  # noqa: E402
 import phone_app  # noqa: E402
 import playing  # noqa: E402
 import marketing  # noqa: E402
+import memory_keeper  # noqa: E402
 import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
 from memory import History, Memory  # noqa: E402
 from monitor import Monitor, in_quiet_hours  # noqa: E402
@@ -311,6 +312,8 @@ class JarvisApp:
         self.history = History()
         self.routines = Routines(on_fire=lambda r, late: self.ui_q.put(("routine", (r, late))))
         tools.MEMORY, tools.ROUTINES = self.memory, self.routines
+        if not smoke:
+            memory_keeper.start(self.memory)  # learns facts and day summaries from the archive while idle
         safety.confirm = self.confirm_from_worker
         messaging.LAST_CHANCE = self.last_chance_from_worker
         messaging.MEMORY = self.memory
