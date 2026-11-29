@@ -223,7 +223,7 @@ def keep_link(port: int, every: float = 60.0, on_alert: Callable[[str], None] | 
     watch = BatteryWatch(on_alert) if on_alert else None
 
     def run():
-        last_scan = 0.0
+        last_scan, warmed = 0.0, False
         while True:
             scan = time.time() - last_scan > 600
             if scan:
@@ -231,6 +231,9 @@ def keep_link(port: int, every: float = 60.0, on_alert: Callable[[str], None] | 
             try:
                 if not available():
                     _reverse(connect(scan=scan, quiet=True))
+                    if not warmed:
+                        warmed = True
+                        threading.Thread(target=warm_up, name="phone-warm", daemon=True).start()
                     if watch:  # (only once connected: _shell would otherwise start a port scan every minute)
                         watch.check(*battery())
             except PhoneError:
@@ -240,6 +243,20 @@ def keep_link(port: int, every: float = 60.0, on_alert: Callable[[str], None] | 
             time.sleep(every)
 
     threading.Thread(target=run, name="phone-link", daemon=True).start()
+
+
+def warm_up():
+    """Get the phone helper and the phone's screen reader going before the first phone command, which otherwise
+    waits ~5 s for them (measured 2026-11-29: helper 1.7 s, screen size 0.9 s, first screen read 3.4 s, then ~1 s).
+    The screen it reads is thrown away."""
+    try:
+        SERVER.start()
+        mcp("mobile_get_screen_size")
+        if screen_state() == "on":
+            mcp("mobile_list_elements_on_screen", format="text")
+        log.info("phone: ready for commands")
+    except Exception as e:
+        log.info("phone: warm-up skipped (%s)", str(e)[:120])
 
 
 def pair():
@@ -680,9 +697,32 @@ def _compact(line: str) -> str:
     return " ".join([ref, kind, *shown, *(f"[{f}]" for f in flags)])
 
 
+class _Soon:
+    """fn() started on its own thread now; result() waits for it (and raises what it raised)."""
+
+    def __init__(self, fn: Callable[[], str]):
+        self._out: tuple = ("", None)
+        self._thread = threading.Thread(target=self._run, args=(fn,), name="phone-front", daemon=True)
+        self._thread.start()
+
+    def _run(self, fn):
+        try:
+            self._out = (fn(), None)
+        except Exception as e:
+            self._out = ("", e)
+
+    def result(self, timeout: float = 30) -> str:
+        self._thread.join(timeout)
+        value, error = self._out
+        if error is not None:
+            raise error
+        return value
+
+
 def screen_map() -> str:
     """What's on the phone's screen now: the app in front and each element (with its ref), for the AI."""
     global _last_map, _last_rects, _last_pos
+    front = _Soon(foreground_package)  # (asked at the same time as the screen list: saves ~0.15-0.3 s a step)
     text = ""
     for attempt in range(2):
         try:
@@ -694,7 +734,7 @@ def screen_map() -> str:
             time.sleep(1.0)
     if not text:
         _last_map, _last_rects, _last_pos = {}, [], {}
-        pkg = foreground_package()
+        pkg = front.result()
         return (f"App in front: {_apps_by_package().get(pkg, pkg) or 'unknown'}\n(This screen can't be read as a "
                 "list right now: it keeps animating. Use phone_look to see it, and tap by x,y.)")
     refs, rects, pos = {}, [], {}
@@ -709,7 +749,7 @@ def screen_map() -> str:
                 if w > 0 and h > 0:
                     pos[m.group(1)] = (x + w // 2, y + h // 2)
     _last_map, _last_rects, _last_pos = refs, rects, pos
-    pkg = foreground_package()
+    pkg = front.result()
     app = _apps_by_package().get(pkg, pkg) if pkg else "unknown"
     text = "\n".join(c for c in (_compact(ln) for ln in text.splitlines()
                                  if not ln.startswith("One element per line")) if c)

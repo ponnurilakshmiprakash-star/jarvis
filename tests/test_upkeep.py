@@ -85,6 +85,42 @@ class CalendarOfflineTests(unittest.TestCase):
         self.assertFalse(any("ERROR" in r for r in lines))
 
 
+class PhoneWarmUpTests(unittest.TestCase):
+    """The first phone command after a start waited ~5 s for the phone helper and screen reader (2026-11-29)."""
+
+    def test_warm_up_starts_the_helper_and_reads_once(self):
+        import phone
+        calls = []
+        with mock.patch.object(phone, "SERVER") as server, \
+                mock.patch.object(phone, "mcp", side_effect=lambda name, **a: calls.append(name)), \
+                mock.patch.object(phone, "screen_state", return_value="on"):
+            phone.warm_up()
+        server.start.assert_called_once()
+        self.assertEqual(calls, ["mobile_get_screen_size", "mobile_list_elements_on_screen"])
+
+    def test_no_screen_read_while_the_screen_is_off_and_errors_stay_quiet(self):
+        import phone
+        calls = []
+        with mock.patch.object(phone, "SERVER"), \
+                mock.patch.object(phone, "mcp", side_effect=lambda name, **a: calls.append(name)), \
+                mock.patch.object(phone, "screen_state", return_value="off"):
+            phone.warm_up()
+        self.assertEqual(calls, ["mobile_get_screen_size"])
+        with mock.patch.object(phone, "SERVER") as server:
+            server.start.side_effect = phone.PhoneError("no node")
+            phone.warm_up()  # (doesn't raise)
+
+    def test_the_app_in_front_is_asked_at_the_same_time(self):
+        import phone
+        ok = phone._Soon(lambda: "com.android.settings")
+        self.assertEqual(ok.result(), "com.android.settings")
+
+        def broken():
+            raise phone.PhoneError("gone")
+        with self.assertRaises(phone.PhoneError):
+            phone._Soon(broken).result()
+
+
 class WhatsAppRedrawTests(unittest.TestCase):
     """2026-11-27 and 2026-11-29: WhatsApp redrew the chat while JARVIS read its title, and the reply was dropped."""
 
