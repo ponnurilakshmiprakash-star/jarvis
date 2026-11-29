@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -1216,6 +1217,12 @@ def voice_id(action: str) -> str:
     if action == "forget":
         VOICE_ID.reset()
         return "Forgot the owner's voice: until it's learnt again, anyone's voice is treated as the owner's."
+    if action == "record":  # the thorough way: a guided recording of ~25 varied phrases, in its own window
+        script = Path(__file__).resolve().parent / "voice_enroll.py"
+        subprocess.Popen([sys.executable, str(script)], cwd=str(script.parent),
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+        return ("Opened the guided voice recording in a new window: the owner reads about 25 short phrases there "
+                "(about 5 minutes) and I switch to the new voiceprint at the end. Tell them to follow that window.")
     return VOICE_ID.status()
 
 
@@ -1389,8 +1396,8 @@ TOOLS = [
                               "grade": _enum("again", "hard", "good", "easy")}, ["action"])},
     {"name": "send_to_phone", "description": "Send something to the owner's phone through their Telegram bot: a message (text), a file from this laptop (path, up to 50 MB), and/or a screenshot of the screen right now.",
      "input_schema": _schema({"text": S, "path": S, "screenshot": B}, [])},
-    {"name": "voice_id", "description": "Voice ID (only the owner's voice can make you do things): 'learn' the owner's voice again from their next few spoken commands ('learn my voice'), 'status' (do you know my voice?), or 'forget' it.",
-     "input_schema": _schema({"action": _enum("learn", "status", "forget")}, ["action"])},
+    {"name": "voice_id", "description": "Voice ID (only the owner's voice can make you do things): 'record' opens the guided voice recording (about 25 varied phrases, the thorough way: 'record my voice again', 'take my voice again', 'remember my voice clearly'), 'learn' the owner's voice again quickly from their next few spoken commands ('learn my voice'), 'status' (do you know my voice?), or 'forget' it.",
+     "input_schema": _schema({"action": _enum("record", "learn", "status", "forget")}, ["action"])},
 ]
 
 FUNCTIONS = {

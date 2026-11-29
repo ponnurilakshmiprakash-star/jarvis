@@ -5,6 +5,8 @@ import json
 import logging
 import logging.handlers
 import os
+import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -52,8 +54,11 @@ ADDRESS = "" if env("JARVIS_ADDRESS", "sir").lower() == "none" else env("JARVIS_
 def setup_logging() -> logging.Logger:
     log = logging.getLogger("jarvis")
     if not log.handlers:
-        # JARVIS_LOG_FILE: somewhere else to log (test runs use it to keep JARVIS's own log clean)
-        path = os.environ.get("JARVIS_LOG_FILE", "").strip() or DATA / "jarvis.log"
+        # JARVIS_LOG_FILE: somewhere else to log (test runs use it to keep JARVIS's own log clean). The test suite
+        # (python -m unittest) never writes to JARVIS's own log, even from a test file that doesn't set it.
+        test_run = sys.argv[0].endswith("-m unittest")
+        path = (os.environ.get("JARVIS_LOG_FILE", "").strip()
+                or (Path(tempfile.gettempdir()) / "jarvis_test.log" if test_run else DATA / "jarvis.log"))
         handler = logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(threadName)s: %(message)s"))
         log.addHandler(handler)

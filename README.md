@@ -458,9 +458,14 @@ and won't share what it knows about you; their "yes" doesn't approve anything ei
 someone else, say it again a little closer to the microphone.
 `strict` ignores other voices; `off` turns the check off. Typed commands, routines and your Telegram chat always
 count as you.
-It learns your voice from the voice check recordings, or say **"learn my voice"** and it learns from your next few
-commands. It keeps adapting as you use it. "Forget my voice" resets it. If it doesn't recognise you, lower
-`JARVIS_VOICE_ID_THRESHOLD` (default 0.45).
+The thorough way to teach it your voice: say **"record my voice again"** (or run `.venv\Scripts\python.exe
+voice_enroll.py`). A window guides you through about 25 short recordings (wake words, commands, questions, names and
+numbers, reading, Telugu and mixed, soft, loud and fast speech, a bit of free talk; about 5 minutes; any can be
+skipped), leaves out any that don't match the rest (a cough, background noise), and JARVIS switches to the new
+voiceprint at once. The recordings stay in data/voiceid/enroll/, the previous voiceprint in profile.old.npz.
+Quicker: say **"learn my voice"** and it learns from your next few commands. It also learns from the voice check
+recordings, and keeps adapting as you use it. "Forget my voice" resets it. If it doesn't recognise you, record your
+voice again, or lower `JARVIS_VOICE_ID_THRESHOLD` (default 0.45).
 
 ## Auto-lock and welcome back
 - **"Turn on auto-lock"**: when nobody has touched the keyboard or mouse for a minute, JARVIS glances through the

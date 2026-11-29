@@ -695,6 +695,8 @@ class JarvisApp:
                 self.ears.set_wake(False)
             elif data == "mic:resume":
                 self.ears.set_wake(self.cfg["wake_word"])
+            elif data == "voiceid:reload":  # voice_enroll.py made a new voiceprint
+                self.voice_id.reload()
             elif data == "quit":  # jarvis.py --quit: a clean shutdown (hands Telegram to JARVIS Cloud), for restarts
                 self.ui_q.put(("quit", None))
 

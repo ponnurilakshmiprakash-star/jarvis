@@ -8,9 +8,10 @@ with the owner's. JARVIS_VOICE_ID picks what happens when the voice isn't the ow
   off                no voice check
 Typed commands, routines and the paired Telegram chat are always the owner.
 
-The voiceprint is built from the voice check recordings (voice_check.py) or by saying "learn my voice" (the next few
-commands teach it), and it keeps adapting to new microphones and rooms from commands it is sure about. It is stored
-in data/voiceid/profile.npz and never leaves the laptop.
+The voiceprint is built by the guided recording (voice_enroll.py: ~25 varied phrases, the most thorough), from the
+voice check recordings (voice_check.py) or by saying "learn my voice" (the next few commands teach it), and it keeps
+adapting to new microphones and rooms from commands it is sure about. It is stored in data/voiceid/profile.npz and
+never leaves the laptop.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ MODE = env("JARVIS_VOICE_ID", "actions").lower()           # actions | strict | 
 THRESHOLD = float(env("JARVIS_VOICE_ID_THRESHOLD", "0.45"))  # owner scored ~0.7-0.8 in tests, others under 0.35
 LEARN_ABOVE = 0.6       # commands this sure about keep the voiceprint up to date
 MIN_SPEECH = 0.8        # seconds: shorter phrases ("stop", "yes") can't be judged reliably
-ANCHORS, ADAPTED = 12, 30
+ANCHORS, ADAPTED = 40, 30  # samples kept: from enrolment (voice_enroll.py records ~25 varied ones), from use
 RATE = 16000
 
 DIR = DATA / "voiceid"
@@ -155,6 +156,18 @@ class VoiceID:
         """Treat the next `count` spoken commands as the owner's voice."""
         self.learning = count
 
+    def reload(self) -> bool:
+        """Read the voiceprint from disk again (voice_enroll.py just made a new one)."""
+        try:
+            with np.load(PROFILE) as data:
+                anchors, adapted = data["anchors"], data["adapted"]
+        except Exception as e:
+            log.warning("voice ID profile unreadable: %s", e)
+            return False
+        self.anchors, self.adapted, self.learning = anchors, adapted, 0
+        log.info("voice ID: new voiceprint loaded (%d samples)", len(anchors))
+        return True
+
     def reset(self):
         self.anchors = np.zeros((0, 0), np.float32)
         self.adapted = np.zeros((0, 0), np.float32)
@@ -180,6 +193,30 @@ class VoiceID:
                 self._add(e, anchor=True)
                 added += 1
         return added
+
+
+def leave_one_out(embeddings: np.ndarray) -> np.ndarray:
+    """For each sample: how well it matches a voiceprint made from all the other samples (the same score JARVIS
+    gives a command). A sample far below the rest is a bad recording (noise, someone else, a cough)."""
+    total = embeddings.sum(axis=0)
+    out = []
+    for e in embeddings:
+        rest = total - e
+        out.append(float(e @ (rest / np.linalg.norm(rest))))
+    return np.array(out)
+
+
+def save_profile(anchors: np.ndarray, adapted: np.ndarray | None = None):
+    """Write a new voiceprint (the old one is kept as profile.old.npz)."""
+    DIR.mkdir(parents=True, exist_ok=True)
+    anchors = np.asarray(anchors, np.float32)[-ANCHORS:]
+    adapted = np.zeros((0, anchors.shape[1]), np.float32) if adapted is None else np.asarray(adapted, np.float32)
+    tmp = DIR / "profile.new.npz"
+    with open(tmp, "wb") as f:
+        np.savez(f, anchors=anchors, adapted=adapted)
+    if PROFILE.exists():
+        PROFILE.replace(DIR / "profile.old.npz")
+    tmp.replace(PROFILE)
 
 
 def voice_check_recordings() -> list[Path]:
