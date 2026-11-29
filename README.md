@@ -176,7 +176,11 @@ evergreen topic (no news, prices, advice or politics, nothing the channel alread
 the originality check), has an editor pass check it for false or misleading claims (if it finds any, the script
 is written once more and checked again), makes the video, checks its length and sources, then uploads it and
 tells you (also on Telegram). Anything that fails a check is kept, not
-uploaded. "Turn off the YouTube autopilot" stops it; "turn the autopilot back on" restarts it (only you can). From a
+uploaded. A failed try is tried again 15 minutes later (up to 6 failed tries a day); a script without sources
+isn't made into a video; a video whose upload failed is uploaded on the next try instead of making another; after
+a time JARVIS missed (laptop off or asleep) it catches up 20 minutes apart; and Windows is kept awake while a
+video is being made. If the day's videos aren't all up by 20:00 JARVIS tells you, and the next day it says if
+the day before fell short. Videos you make yourself don't count against the autopilot's. "Turn off the YouTube autopilot" stops it; "turn the autopilot back on" restarts it (only you can). From a
 terminal: `.venv\Scripts\python youtube_studio.py autopilot [status|on|off|now]` (`now --no-upload` is a test run).
 Without your review, mistakes can go out: watch the channel now and then, and remember that YouTube can demonetise
 channels whose uploads look mass-produced. It only works while the laptop is awake with JARVIS running: on battery

@@ -1817,9 +1817,13 @@ def upload_private(which: str = "", wait: bool = False) -> str:
 # The owner's standing choice (2026-11-28): make and upload the day's Shorts without asking. Each one still gets the
 # originality check, an editor's review of the script and a few file checks; anything that fails is kept, not uploaded.
 AUTO_LOCK = DATA / "youtube_autopilot.lock"
-AUTO_GAP = 3600         # seconds between auto videos, and before retrying after one that failed
-AUTO_EXTRA_TRIES = 2    # failed attempts allowed a day on top of the daily number
+AUTO_GAP = 3600         # seconds between auto videos while the day is on schedule
+CATCHUP_GAP = 1200      # ... while it's behind (JARVIS or the PC was off at a video's time)
+AUTO_RETRY_GAP = 900    # seconds before trying again after an attempt that failed
+AUTO_EXTRA_TRIES = 6    # failed attempts allowed a day on top of the daily number
+UPLOAD_TRIES = 3        # tries to upload a made-and-checked video before making another instead
 TOPUP_GAP = 1800        # seconds between the end-of-day extra videos
+BEHIND_AT = (20, 0)     # when to tell the owner that today's regular videos aren't all up yet
 
 PICK_PROMPT = """You choose the next video for a faceless YouTube channel about {niche}, in {language}, making
 YouTube Shorts. Pick ONE topic: an evergreen, factual explainer about technology or AI that people meet every day (how
@@ -1944,10 +1948,11 @@ def auto_next(now: _dt.datetime | None = None) -> _dt.datetime | None:
     entries = _auto_entries(now.date().isoformat())
     uploaded = sum(1 for e in entries if e.get("ok"))
     late = _at(now, topup_time())
-    for topup in (False, True):  # the regular videos; then, from the top-up time, the extras
+    # The regular videos; then, from the top-up time, the extras. The autopilot's own uploads and attempts count,
+    # not every video made today: one that failed its checks, or the owner's own videos, mustn't use up the day.
+    for topup in (False, True):
         cap = regular + (extra if topup else 0)
-        if (uploaded < cap and len(entries) < cap + AUTO_EXTRA_TRIES
-                and _made_today() < daily_limit() + (extra if topup else 0)):
+        if uploaded < cap and len(entries) < cap + AUTO_EXTRA_TRIES:
             break
         if not extra:
             return None
@@ -1959,7 +1964,12 @@ def auto_next(now: _dt.datetime | None = None) -> _dt.datetime | None:
         times = auto_times()
         due, gap = _at(now, times[min(uploaded, len(times) - 1)]), AUTO_GAP
     if entries:
-        due = max(due, _dt.datetime.fromisoformat(entries[-1]["at"]) + _dt.timedelta(seconds=gap))
+        last = _dt.datetime.fromisoformat(entries[-1]["at"])
+        if not entries[-1].get("ok"):
+            gap = AUTO_RETRY_GAP
+        elif not topup and due <= last:
+            gap = CATCHUP_GAP  # this one's time had passed before the last one started: catch up
+        due = max(due, last + _dt.timedelta(seconds=gap))
     return due
 
 
@@ -2095,6 +2105,24 @@ def _watch_visibility(vid: str, title: str, wanted: str, waits=(180, 300, 600)) 
             f"stuck as private, publish it in YouTube Studio: https://studio.youtube.com/video/{vid}/edit")
 
 
+def _ready_to_upload(now: _dt.datetime) -> Path | None:
+    """A video an autopilot run made and checked (today or yesterday) but couldn't upload, e.g. the network or
+    YouTube failed: the next run uploads it instead of making another. Given up after UPLOAD_TRIES."""
+    log_ = [e for e in _auto().get("log", []) if not e.get("dry")]
+    since = (now.date() - _dt.timedelta(days=1)).isoformat()
+    for e in reversed(log_):
+        name = e.get("ready")
+        if not name or e.get("ok") or e.get("day", "") < since:
+            continue
+        if sum(1 for x in log_ if x.get("ready") == name) >= UPLOAD_TRIES:
+            continue
+        p = studio_dir() / name
+        meta = read_json(p / "meta.json", {})
+        if p.is_dir() and not meta.get("youtube_id") and not _auto_checks(p, meta):
+            return p
+    return None
+
+
 def auto_run(now: _dt.datetime | None = None, upload: bool = True) -> str:
     """One auto video now: topic, script, review, make, checks, upload. Returns what happened (also notified)."""
     now = now or _dt.datetime.now()
@@ -2106,26 +2134,39 @@ def auto_run(now: _dt.datetime | None = None, upload: bool = True) -> str:
     _auto_flag.on = True
     vid, wanted = "", auto_visibility()
     try:
-        _update("_current", step="autopilot: choosing a topic", title="")
-        topic, angle = _auto_topic()
-        entry["topic"] = topic
-        _update("_current", step="autopilot: researching and writing the script", title=topic)
-        project, data = write_script(topic, "short", angle=angle)
-        entry["slug"] = project.name
-        problems = _auto_review(data)
-        if problems:  # one more draft: the writer starts again, told what the editor found
-            _update(project.name, status="held", error="; ".join(problems)[:300])
-            log.info("studio autopilot: the editor held back %s (%s); writing it again", project.name, problems)
-            fix = (angle + " " if angle else "") + "Avoid what the editor found in a first draft: " + "; ".join(problems)
-            _update("_current", step="autopilot: rewriting after the editor's review", title=topic)
-            project, data = write_script(topic, "short", angle=fix[:700])
+        ready = _ready_to_upload(now) if upload else None
+        if ready:  # made and checked by an earlier run whose upload failed: upload that, don't make another
+            project, data = ready, read_json(ready / "script.json", {})
+            data.setdefault("title", project.name)
+            entry.update(topic=data.get("topic") or data["title"], slug=project.name)
+            _update("_current", step="autopilot: uploading a video made earlier", title=data["title"])
+            log.info("studio autopilot: uploading %s, made earlier but not uploaded yet", project.name)
+        else:
+            _update("_current", step="autopilot: choosing a topic", title="")
+            topic, angle = _auto_topic()
+            entry["topic"] = topic
+            _update("_current", step="autopilot: researching and writing the script", title=topic)
+            project, data = write_script(topic, "short", angle=angle)
             entry["slug"] = project.name
             problems = _auto_review(data)
-        if problems:
-            _update(project.name, status="held", error="; ".join(problems)[:300])
-            raise StudioError(f"the editor held back '{data['title']}' ({'; '.join(problems)}). The script is kept "
-                              f"in {project.name}; nothing was made or uploaded")
-        _make("", "short", project, "", angle)
+            if problems:  # one more draft: the writer starts again, told what the editor found
+                _update(project.name, status="held", error="; ".join(problems)[:300])
+                log.info("studio autopilot: the editor held back %s (%s); writing it again", project.name, problems)
+                fix = ((angle + " " if angle else "") + "Avoid what the editor found in a first draft: "
+                       + "; ".join(problems))
+                _update("_current", step="autopilot: rewriting after the editor's review", title=topic)
+                project, data = write_script(topic, "short", angle=fix[:700])
+                entry["slug"] = project.name
+                problems = _auto_review(data)
+            if problems:
+                _update(project.name, status="held", error="; ".join(problems)[:300])
+                raise StudioError(f"the editor held back '{data['title']}' ({'; '.join(problems)}). The script is "
+                                  f"kept in {project.name}; nothing was made or uploaded")
+            if not data.get("sources"):  # checked before the slow part: the video would only be thrown away
+                _update(project.name, status="held", error="no sources")
+                raise StudioError(f"the script for '{data['title']}' has no sources (the web search may be "
+                                  f"blocking JARVIS for a while); nothing was made")
+            _make("", "short", project, "", angle)
         meta = read_json(project / "meta.json", {})
         problems = _auto_checks(project, meta)
         if problems:
@@ -2133,6 +2174,7 @@ def auto_run(now: _dt.datetime | None = None, upload: bool = True) -> str:
         if not upload:
             msg = f"Autopilot test run: '{data['title']}' is made and passed the checks; not uploaded ({project})."
         else:
+            entry["ready"] = project.name  # if the upload fails, the next run uploads this one
             vid = _upload(project, meta, privacy=wanted)
             meta.update(youtube_id=vid, uploaded=_dt.datetime.now().isoformat(timespec="seconds"),
                         visibility=f"{wanted}, uploaded by the autopilot", channel=channel() or meta.get("channel", ""))
@@ -2313,6 +2355,26 @@ def channel_report(save: bool = False, now: _dt.datetime | None = None) -> str:
     return " ".join(lines)
 
 
+def _last_problem(day: str) -> str:
+    failed = [e for e in _auto_entries(day) if not e.get("ok") and e.get("error")]
+    return f" Last problem: {failed[-1]['error'][:200]}" if failed else ""
+
+
+def _missed_note(now: _dt.datetime) -> str:
+    """Once a day: yesterday's regular Shorts didn't all go up and the owner wasn't told that evening."""
+    if not autopilot_enabled() or not auto_per_day():
+        return ""
+    day = (now.date() - _dt.timedelta(days=1)).isoformat()
+    if _auto().get("behind_day") == day:
+        return ""
+    up = sum(1 for e in _auto_entries(day) if e.get("ok"))
+    if up >= auto_per_day():
+        return ""
+    why = _last_problem(day) or " JARVIS wasn't running, or the laptop was asleep, at the upload times."
+    return (f"Autopilot: yesterday only {up} of {auto_per_day()} Shorts went up.{why} Keep the laptop on and "
+            "plugged in so JARVIS can make them.")
+
+
 def daily_jobs(now: _dt.datetime | None = None) -> list[str]:
     """Run from the autopilot's loop: once a day, old uploaded video files go to the Recycle Bin; after the report
     time, the day's channel report goes to the owner (and Telegram). Returns what ran."""
@@ -2325,7 +2387,22 @@ def daily_jobs(now: _dt.datetime | None = None) -> list[str]:
         if names:
             _auto_save(cleaned=a.get("cleaned", 0) + len(names), cleaned_mb=round(a.get("cleaned_mb", 0) + mb, 1))
             ran.append("cleanup")
+        note = _missed_note(now)
+        if note:
+            _notify(note)
+            ran.append("missed")
         a = _auto()
+    if autopilot_enabled() and auto_per_day() and now >= _at(now, BEHIND_AT) and a.get("behind_day") != today:
+        up = sum(1 for e in _auto_entries(today) if e.get("ok"))
+        if up < auto_per_day():
+            _auto_save(behind_day=today)
+            nxt = auto_next(now)
+            _notify(f"Autopilot: only {up} of {auto_per_day()} Shorts are up today. "
+                    + (f"It tries again at {max(nxt, now):%H:%M} and keeps going until midnight, so keep the "
+                       "laptop on, plugged in and awake tonight." if nxt and nxt.date() == now.date()
+                       else "It has used all of today's tries.") + _last_problem(today))
+            ran.append("behind")
+            a = _auto()
     if (report_on() and now >= _at(now, report_time()) and a.get("report_day") != today
             and time.time() - float(a.get("report_try") or 0) > 1800):
         _auto_save(report_try=time.time())
@@ -2341,6 +2418,18 @@ def daily_jobs(now: _dt.datetime | None = None) -> list[str]:
         _notify(msg)
         ran.append("report")
     return ran
+
+
+def _stay_awake(on: bool) -> None:
+    """Keep Windows from sleeping while the autopilot works (a render or upload cut off by sleep is lost)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        es_continuous, es_system_required = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | (es_system_required if on else 0))
+    except Exception:
+        pass
 
 
 class Autopilot:
@@ -2379,9 +2468,11 @@ class Autopilot:
             return ""
         if not _take_lock():
             return ""
+        _stay_awake(True)
         try:
             return auto_run(now)
         finally:
+            _stay_awake(False)
             AUTO_LOCK.unlink(missing_ok=True)
 
 
@@ -2403,7 +2494,8 @@ def autopilot_status() -> str:
     failed = [e for e in _auto_entries(today) if not e.get("ok") and e.get("error")]
     nxt = auto_next()
     parts = [f"The YouTube autopilot is on: {auto_per_day()} Shorts a day, uploaded as {auto_visibility()}, from "
-             f"{times} (an hour apart at least)."]
+             f"{times} (an hour apart at least; after a failed try it tries again in {AUTO_RETRY_GAP // 60} "
+             f"minutes, up to {AUTO_EXTRA_TRIES} failed tries a day)."]
     if auto_topup():
         parts.append(f"From {topup_time()[0]:02}:{topup_time()[1]:02} it adds up to {auto_topup()} more if the day "
                      f"left room (it publishes each as soon as it's made).")
