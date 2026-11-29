@@ -11,7 +11,9 @@ Pipeline (the results go in Documents\\JARVIS Studio\\<slug>\\):
              most-viewed recent videos in the niche; web_search / read_webpage gather facts. No transcripts are
              downloaded; a transcript or link the owner hands over is used only as research notes.
 2. script    brain.complete writes the script (hook, own angle and analysis, sources); overlap check; rewrite once
-             or twice, else refuse.
+             or twice, else refuse. English Shorts follow the youtube-agent-skill pack (yt_agent.py): the writer
+             adds hook options off its 21 formulas and title / thumbnail options, its hook scorer and title linter
+             keep the best, and a still-weak opening gets one rewrite, kept only if it scores better.
 3. voice     edge-tts narration, with word timings for the captions.
 4. visuals   stock clips and photos from Pixabay (free key PIXABAY_API_KEY; searches cached 24 h as Pixabay asks)
              or Pexels (PEXELS_API_KEY; Pexels paused new keys in Nov 2026), credited in credits.md, else JARVIS's
@@ -460,7 +462,7 @@ hashtags or emojis in the narration."""
 SPECS = {
     "short": ("a YouTube Short of 35-50 seconds that viewers watch to the end: 100-130 words of narration in total, "
               "in 8-10 short scenes of 8-18 words each, so the picture changes every 3-5 seconds. Scene 1 is the "
-              "hook, under 12 words, and its first words are already interesting: a surprising true fact, a question "
+              "hook, 9 to 14 words, and its first words are already interesting: a surprising true fact, a question "
               "the viewer can't answer yet, or a common belief that's wrong. No greeting, no 'in this video', no "
               "channel name. Scene 2 sharpens the question (what's strange or at stake). Keep one question open until "
               "the end and give a small reveal every 2-3 scenes. One scene asks the viewer to guess before the answer "
@@ -477,18 +479,23 @@ SCRIPT_PROMPT = """Write {spec}
 Topic: {topic}
 {angle}
 Reply with ONLY a JSON object (no code fences) shaped like this:
-{{"title": "honest YouTube title under 70 characters",
- "thumbnail_text": "2 to 4 punchy words for the thumbnail",
+{{"title": "honest YouTube title under 60 characters, the subject in the first three words",
+ "thumbnail_text": "2 or 3 punchy words for the thumbnail that add to the title without repeating its words",{options}
  "scenes": [{{"narration": "what the narrator says in this scene",
              "search": "2-4 word stock-footage search of concrete, filmable things, e.g. 'server room lights'",
              "image_prompt": "one sentence describing a striking illustration for this scene, no text or logos"}}],
  "outro": "one short question viewers can answer in a word or two in the comments, e.g. which one they use or what they guessed (under 14 words; no begging for subscribers)",
- "description": "2-3 sentence YouTube description in your own words",
- "tags": ["5 to 10 tags"],
+ "description": "2-3 sentence YouTube description in your own words; the first line says what the viewer gets, in the words they would search for",
+ "tags": ["5 to 10 tags: the terms, names and spellings people actually search for, nothing unrelated"],
  "sources": [{{"title": "page title", "url": "a URL from the notes that supports a fact you used"}}]}}
-
+{formulas}
 Research notes (facts only; do not copy their wording):
 {notes}"""
+
+SHORT_OPTIONS = """
+ "hook_options": ["5 other first lines for scene 1, 9 to 14 words each, each off a different hook formula below"],
+ "title_options": ["4 other titles, under 60 characters each"],
+ "thumbnail_options": ["3 other thumbnail texts of 2 or 3 words"],"""
 
 REWRITE_PROMPT = """This script copies wording from its research notes, which a YouTube channel must not do. Rewrite
 every sentence that contains one of these copied phrases completely in your own words (keep the facts, change the
@@ -500,6 +507,28 @@ Copied phrases:
 
 Script JSON:
 {script}"""
+
+HOOK_MIN = 55  # hookscore.py's WORKABLE: a Short's first line below it gets one rewrite
+TITLE_FLAGS = {"length", "duplicate", "thumb-length", "shouting", "vague", "front-load"}  # title.py issues worth one
+
+POLISH_PROMPT = """Two checkers from a YouTube coaching pack looked at this Short's first line and at its title and
+thumbnail text. Their notes:
+
+{report}
+
+Write a better version of what they flag. Reply with ONLY a JSON object:
+{{"hook": "the new first line the narrator says: 9 to 14 words",
+ "title": "the title: under 60 characters, the subject in the first three words",
+ "thumbnail_text": "2 or 3 words that add to the title without repeating any of its words"}}
+Rules: everything stays true, and the video must deliver what the hook and title promise. The hook speaks to the viewer
+as "you", names what it costs them or what they get wrong, opens a question the video answers, and leads naturally
+into scene 2. Never invent a number, name or date: use one only if it is already in the script. No clickbait, no
+all-caps words except acronyms, no emojis.
+
+Title: {title}
+Thumbnail text: {thumb}
+Narration (scene 1 is the hook):
+{narration}"""
 
 
 def _parse_json(text: str) -> dict:
@@ -536,10 +565,13 @@ def _clean_script(data: dict, topic: str) -> dict:
     tags = [re.sub(r"[<>,#]", "", _plain(t, 30)) for t in data.get("tags") or [] if _plain(t)][:12]
     sources = [{"title": _plain(s.get("title") or s.get("url"), 140), "url": str(s.get("url", "")).strip()}
                for s in data.get("sources") or [] if isinstance(s, dict) and str(s.get("url", "")).startswith("http")]
+    options = {k: [_plain(x, 200) for x in data.get(src) or [] if isinstance(x, str) and _plain(x)][:8]
+               for k, src in (("hooks", "hook_options"), ("titles", "title_options"),
+                              ("thumbs", "thumbnail_options"))}
     return {"title": title, "thumbnail_text": _plain(data.get("thumbnail_text") or title, 40),
             "scenes": scenes, "outro": _plain(data.get("outro")) or "What do you think? Tell me in the comments.",
             "description": str(data.get("description") or "").translate(_ODD_CHARS).strip()[:1500], "tags": tags,
-            "sources": sources}
+            "sources": sources, **({"options": options} if any(options.values()) else {})}
 
 
 def _words(text: str) -> list[str]:
@@ -571,6 +603,100 @@ def _script_text(data: dict) -> str:
     return "\n".join([data["title"], *(s["narration"] for s in data["scenes"]), data["outro"], data["description"]])
 
 
+def _hook_check_on() -> bool:
+    return _key("JARVIS_STUDIO_HOOK_CHECK").lower() not in ("off", "0", "false", "no")
+
+
+def _numbers(text: str) -> set[str]:
+    return set(re.findall(r"\d+(?:[.,]\d+)*", text))
+
+
+def _polish(data: dict, references: list[dict], options: dict | None = None) -> dict:
+    """The youtube-agent pack on a Short's opening and packaging, the way its yt-script and yt-package modes work:
+    hookscore.py scores the writer's hook options and title.py lints every title + thumbnail pairing, and the best are
+    kept; an opening that is still weak gets one rewrite. A candidate counts only if it adds no number the script and
+    notes don't have, the current one wins ties, and a choice that fails the overlap check is undone. Changes data in
+    place; returns the scores. Never stops the script."""
+    try:
+        import yt_agent
+        hook = yt_agent.score_hook(data["scenes"][0]["narration"])
+        pair = yt_agent.lint_title(data["title"], data["thumbnail_text"])
+    except Exception as e:  # the pack missing or broken: the script goes ahead as written
+        log.warning("studio: hook check unavailable (%s: %s)", type(e).__name__, e)
+        return {}
+    before = {"hook": hook["verdict"], "title": pair["score"]}
+    original = (data["scenes"][0]["narration"], data["title"], data["thumbnail_text"])
+    known = _numbers(_script_text(data) + " " + " ".join(str(r.get("text", "")) for r in references))
+    options = options or {}
+    hook, pair = _pick_best(data, hook, pair, options.get("hooks", []), options.get("titles", []),
+                            options.get("thumbs", []), known)
+    rewrite = hook["verdict"] < HOOK_MIN or any(k in TITLE_FLAGS for k, _ in pair["issues"])
+    if rewrite:
+        narration = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(data["scenes"], 1))
+        try:
+            d = _parse_json(_complete(POLISH_PROMPT.format(report=f"{hook['report']}\n\n{pair['report']}",
+                                                           title=data["title"], thumb=data["thumbnail_text"],
+                                                           narration=narration), max_tokens=1500, timeout=90))
+        except Exception as e:
+            log.info("studio: hook rewrite skipped (%s)", type(e).__name__)
+            d = {}
+        hook, pair = _pick_best(data, hook, pair, [d.get("hook")], [d.get("title")], [d.get("thumbnail_text")],
+                                known, margin=8)
+    now = (data["scenes"][0]["narration"], data["title"], data["thumbnail_text"])
+    changed = [n for n, a, b in zip(("hook", "title", "thumbnail text"), now, original, strict=True) if a != b]
+    if changed and not overlap(_script_text(data), references)["ok"]:
+        log.info("studio: the chosen hook/title copies wording from the notes; keeping the first draft")
+        data["scenes"][0]["narration"], data["title"], data["thumbnail_text"] = original
+        hook, pair, changed = yt_agent.score_hook(original[0]), yt_agent.lint_title(original[1], original[2]), []
+    if changed:
+        log.info("studio: the pack picked a new %s (hook %d -> %d, title %d -> %d)", ", ".join(changed),
+                 before["hook"], hook["verdict"], before["title"], pair["score"])
+    return {**_package_note(hook, pair), "changed": changed, "before": before, "rewrite": rewrite,
+            "options": sum(len(v) for v in options.values())}
+
+
+def _pick_best(data: dict, hook: dict, pair: dict, hooks: list, titles: list, thumbs: list, known: set[str],
+               margin: int = 1) -> tuple[dict, dict]:
+    """Puts the best-scoring first line and title + thumbnail pairing into data; returns their scores. A new hook has
+    to beat the current one by margin; a new pairing has to lint better (the current one wins a tie)."""
+    import yt_agent
+
+    def fair(text: str) -> bool:
+        return bool(text) and _numbers(text) <= known
+
+    for h in hooks:
+        h = _plain(h, 200)
+        if fair(h) and 6 <= len(h.split()) <= 18 and h != hook["hook"]:
+            scored = yt_agent.score_hook(h)
+            if scored["verdict"] >= hook["verdict"] + margin:
+                data["scenes"][0]["narration"], hook = h, scored
+    tl = [data["title"]] + [t for t in (re.sub(r"[<>]", "", _plain(x, 95)) for x in titles if x)
+                            if fair(t) and len(t) <= 70]
+    th = [data["thumbnail_text"]] + [t for t in (_plain(x, 40) for x in thumbs if x)
+                                     if fair(t) and 1 <= len(t.split()) <= 4]
+    best = (pair, data["title"], data["thumbnail_text"])
+    for t in dict.fromkeys(tl):
+        for x in dict.fromkeys(th):
+            r = yt_agent.lint_title(t, x)
+            if r["score"] > best[0]["score"]:
+                best = (r, t, x)
+    data["title"], data["thumbnail_text"] = best[1], best[2]
+    return hook, best[0]
+
+
+def _package_note(hook: dict, pair: dict) -> dict:
+    return {"hook": hook["verdict"], "band": hook["band"], "formula": hook["formula"], "weakest": hook["weakest"],
+            "title": pair["score"], "issues": [k for k, _ in pair["issues"]]}
+
+
+def _voice_profile() -> str:
+    try:
+        import yt_agent
+        return yt_agent.voice_profile()
+    except Exception:
+        return ""
+
+
 def _project_dir(title: str) -> Path:
     base = studio_dir() / _slug(title)
     path, n = base, 2
@@ -593,7 +719,20 @@ def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = ""
         notes_text = ("(No pages could be read. Search snippets only; stick to widely known facts and avoid "
                       "specific numbers.)\n" + results[:3000])
     system = WRITER.format(niche=niche(), language=language())
-    prompt = SCRIPT_PROMPT.format(spec=SPECS[fmt], topic=topic, notes=notes_text,
+    profile = _voice_profile()
+    if profile:
+        system += f"\n\nThe channel's voice profile (write in this voice):\n{profile}"
+    pack = fmt == "short" and language().lower() == "english" and _hook_check_on()
+    formulas = ""
+    if pack:
+        try:
+            import yt_agent
+            formulas = ("\nHook formulas (scene 1 and every hook option use one; never invent the number, name or "
+                        f"date a formula wants):\n{yt_agent.formulas_brief()}\n")
+        except Exception as e:
+            log.warning("studio: hook formulas unavailable (%s)", e)
+    prompt = SCRIPT_PROMPT.format(spec=SPECS[fmt], topic=topic, notes=notes_text, formulas=formulas,
+                                  options=SHORT_OPTIONS if pack else "",
                                   angle=f"Angle the owner wants: {angle.strip()}\n" if angle.strip() else "")
     references = notes + [{"title": "search results", "url": "", "text": results}]
     data, check, bad_json = None, None, False
@@ -622,6 +761,11 @@ def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = ""
     if not check or not check["ok"]:
         raise StudioError(f"Refused: even after rewriting, the script copies wording from {check['source']} "
                           f"({check['shared']} shared 8-word runs). Nothing was saved; try another topic or angle.")
+    options = data.pop("options", None)
+    if pack:
+        data["package"] = _polish(data, references, options)
+        if data["package"].get("changed"):
+            check = overlap(_script_text(data), references)
     known = {n["url"] for n in notes if n["url"]} | set(re.findall(r"https?://\S+", results))
     data["sources"] = [s for s in data["sources"] if s["url"] in known] or \
         [{"title": n["title"], "url": n["url"]} for n in notes if n["kind"] == "web"]
@@ -646,7 +790,18 @@ def _save_script(project: Path, data: dict, notes: list[dict]) -> None:
         lines += [f"**Scene {i}{' (hook)' if i == 1 else ''}:** {s['narration']}", "",
                   f"_Visual: stock search '{s['search']}'; image idea: {s['image_prompt']}_", ""]
     lines += [f"**Outro:** {data['outro']}", "", "## Description", "", data["description"], "",
-              "Tags: " + ", ".join(data["tags"]), "", "## Originality check", "",
+              "Tags: " + ", ".join(data["tags"]), ""]
+    pkg = data.get("package") or {}
+    if pkg:
+        lines += ["## Hook and packaging check (youtube-agent-skill)", "",
+                  f"Hook: {pkg['hook']}/100, {pkg['band']} (formula: {pkg['formula']}; weakest: {pkg['weakest']}). "
+                  f"Title + thumbnail text: {pkg['title']}/100"
+                  + (f" (flags: {', '.join(pkg['issues'])})" if pkg["issues"] else "") + "."
+                  + (f" Picked by the pack from the writer's {pkg['options']} options"
+                     + (" and one rewrite" if pkg.get("rewrite") else "")
+                     + f": {', '.join(pkg['changed'])} (before: hook {pkg['before']['hook']}, title "
+                       f"{pkg['before']['title']})." if pkg.get("changed") else ""), ""]
+    lines += ["## Originality check", "",
               f"Shared 8-word runs with the research notes: {o['shared']} of {o['grams']} "
               f"({o['ratio']:.1%}); limit: fewer than {MAX_SHARED} and under {MAX_RATIO:.0%}. Passed.", ""]
     (project / "script.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
@@ -667,9 +822,11 @@ def script(topic: str, fmt: str = "", reference: str = "", angle: str = "") -> s
     except StudioError as e:
         return str(e)
     words = sum(len(s["narration"].split()) for s in data["scenes"])
+    pkg = data.get("package") or {}
+    score = f" (hook score {pkg['hook']}/100, {pkg['band']})" if pkg else ""
     return (f"Script ready: '{data['title']}' ({len(data['scenes'])} scenes, {words} words, originality check "
-            f"passed). Saved in {project / 'script.md'}. Hook: \"{data['scenes'][0]['narration']}\" Offer to make "
-            f"the video from it (make with which='{project.name}').")
+            f"passed). Saved in {project / 'script.md'}. Hook{score}: \"{data['scenes'][0]['narration']}\" Offer to "
+            f"make the video from it (make with which='{project.name}').")
 
 
 # ---------------------------------------------------------------- 3. voice

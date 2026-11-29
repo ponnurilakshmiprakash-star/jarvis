@@ -195,6 +195,20 @@ late night doesn't count), one after another `JARVIS_STUDIO_AUTOPILOT_GAP` minut
 JARVIS is running but nobody has used the laptop by 12:00, they start then anyway. Keep the laptop on for about
 an hour and a half after you open it so all of them go up.
 
+**The YouTube agent skill pack** ([github.com/Jakeschincariol/youtube-agent-skill](https://github.com/Jakeschincariol/youtube-agent-skill),
+MIT, kept unchanged in `youtube-agent-skill\`; `yt_agent.py` connects it). Every English Short, the autopilot's
+included, is written the way its yt-script, yt-package and yt-seo modes say: the writer adds five hook options off
+the pack's 21 hook formulas, four other titles and three other thumbnail texts; the pack's hook scorer and title +
+thumbnail linter keep the best (no number the script and notes don't have, and the overlap check still applies);
+an opening that still scores weak gets one rewrite; the description's first line says what the viewer gets in the
+words they'd search, and tags are the terms people type. `script.md` shows the scores.
+`JARVIS_STUDIO_HOOK_CHECK=off` turns this off. The scores are a heuristic: a low one is a reason to look again, a
+high one isn't a promise. You can also ask for the pack's eleven modes by voice or Telegram ("score these hooks",
+"lint this title", "audit my channel", "chapters from this transcript", "where do people stop watching" with a
+retention CSV from YouTube Studio, "plan my week", "reply to these comments"): the `youtube_coach` tool loads the
+mode and runs its tools. They write and check only; they never publish. A voice profile ("write my voice profile")
+is saved in `data\youtube_voice.md` and used by every mode and by the script writer.
+
 **End-of-day extras** (`JARVIS_STUDIO_AUTOPILOT_TOPUP`, 0-3, default 0): from
 `JARVIS_STUDIO_AUTOPILOT_TOPUP_AT` (default 21:00) the autopilot uses room the day left: up to that many more
 Shorts on top of the regular ones and the daily limit, 30 minutes apart, each published as soon as it's made and
@@ -669,6 +683,7 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp), its phone agent and quick controls
 - `phone_app.py` + `phone_app.html` — JARVIS on your phone (the home-screen app and its server)
 - `youtube_studio.py` — YouTube studio: research, original scripts, narration, stock footage, captions, thumbnail, private upload
+- `yt_agent.py` + `youtube-agent-skill\` — the YouTube agent skill pack (hook scorer, title linter, coaching modes)
 - `answering.py` — answering messages and calls for you, and calls JARVIS talks on
 - `analysis.py` — data analysis and charts · `background.py` — background research jobs
 - `cloud.py` + `cloud/Code.gs` — JARVIS Cloud (the laptop side and the Google Apps Script)

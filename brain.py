@@ -177,6 +177,9 @@ _ACTION_CUES = {
                r"folder|build|make|create|take.*down",
     "youtube_studio": r"youtube|video|short|studio|channel|script|research|trend|idea|topic|make|upload|status|"
                       r"progress|ready|open|play|watch|review",
+    "youtube_coach": r"youtube|video|short|channel|script|hook|title|thumbnail|retention|chapter|timestamp|comment|"
+                     r"seo|tag|description|transcript|viral|outlier|niche|audit|edit|dead air|plan|calendar|coach|"
+                     r"voice|score|lint|check|formula|yt-",
 }
 # Real share orders, publishing a website, uploading a video and ringing the owner's phone happen only when their own
 # latest words ask.

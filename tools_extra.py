@@ -312,6 +312,12 @@ def youtube_studio(action: str = "status", topic: str = "", format: str = "", wh
     return ys.youtube_studio(action, topic, format, which, reference, angle)
 
 
+def youtube_coach(action: str = "list", skill: str = "", text: str = "", thumb: str = "", path: str = "",
+                  transcript: str = "", duration: float = 0, count: int = 0, min_multiple: float = 0) -> str:
+    import yt_agent
+    return yt_agent.coach(action, skill, text, thumb, path, transcript, duration, count, min_multiple)
+
+
 # ---------- holo desk ----------
 def holo_desk(action: str = "open") -> str:
     desk = tools.DESK
@@ -409,6 +415,13 @@ TOOLS = [
                                                "autopilot", "autopilot_on", "autopilot_off", "stats"),
                               "topic": S, "format": _enum("short", "long"), "which": S, "reference": S,
                               "angle": S}, ["action"])},
+    {"name": "youtube_coach", "description": "YouTube coach (the YouTube agent skill pack): modes that WRITE and CHECK for the owner's channel, never publish. 'guide' (skill) loads a mode's instructions; then follow them: yt-script (a script from an idea: hooks off 21 formulas, scored, then the beat-by-beat script), yt-package (title + thumbnail as one pairing), yt-edit (edit decision list from a transcript), yt-comment (triage comments, replies in the owner's voice, which to pin), yt-plan (a week of uploads that fits their hours), yt-viral (what's working in the niche, by multiple over each channel's own median), yt-retention (where viewers leave, from a YouTube Studio retention CSV), yt-shorts (Shorts hidden in a long video), yt-seo (description, tags, the queries it should win), yt-chapters (chapters that render), yt-audit (the channel, ending in ONE fix). Tools: 'hook' scores hooks (text, one per line); 'title' lints titles with the thumbnail words (text, one per line; thumb); 'edit' / 'chapters' (path = transcript .srt/.vtt/Whisper .json; count = chapters wanted); 'retention' (path = the CSV; transcript; duration in seconds); 'viral' (path = JSON list of {channel, title, views, url}, 4+ per channel; min_multiple); 'formulas' = the 21 hook formulas; 'voice' shows the owner's voice profile, or saves it (text) only when the owner gives or approves it; 'list'. Making and uploading the channel's own videos is youtube_studio.",
+     "input_schema": _schema({"action": _enum("list", "guide", "hook", "title", "edit", "chapters", "retention",
+                                               "viral", "formulas", "voice"),
+                              "skill": _enum("yt-script", "yt-package", "yt-edit", "yt-comment", "yt-plan", "yt-viral",
+                                             "yt-retention", "yt-shorts", "yt-seo", "yt-chapters", "yt-audit"),
+                              "text": S, "thumb": S, "path": S, "transcript": S, "duration": N, "count": I,
+                              "min_multiple": N}, ["action"])},
 ]
 
 FUNCTIONS = {
@@ -418,5 +431,5 @@ FUNCTIONS = {
     "answer_for_me": answer_for_me, "call_for_me": call_for_me, "deep_think": deep_think, "analyze_data": analyze_data,
     "background_task": background_task, "holo_desk": holo_desk, "stock_market": stock_market,
     "paper_trade": paper_trade, "broker": broker, "call_me": call_me, "marketing": marketing, "leads": leads,
-    "website": website, "youtube_studio": youtube_studio,
+    "website": website, "youtube_studio": youtube_studio, "youtube_coach": youtube_coach,
 }
