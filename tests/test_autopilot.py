@@ -26,7 +26,7 @@ class AutopilotTest(unittest.TestCase):
         self.keys = {"JARVIS_STUDIO_AUTOPILOT": "on", "JARVIS_STUDIO_AUTOPILOT_VISIBILITY": "private",
                      "JARVIS_STUDIO_REPORT": "off", "JARVIS_STUDIO_KEEP_DAYS": "0"}
         names = ("STATE_FILE", "_key", "studio_dir", "_notify", "_auto_topic", "write_script", "_auto_review",
-                 "_make", "_upload", "_set_thumbnail")
+                 "_make", "_upload", "_set_thumbnail", "_in_use")
         self.saved = {n: getattr(ys, n) for n in names}
         ys.STATE_FILE = self.tmp / "state.json"
         ys._key = lambda name: self.keys.get(name, "")
@@ -41,6 +41,8 @@ class AutopilotTest(unittest.TestCase):
         ys._make = self.fake_make
         ys._upload = self.fake_upload
         self.upload_error = None
+        self.using = True
+        ys._in_use = lambda: self.using
 
     def tearDown(self):
         for n, v in self.saved.items():
@@ -183,6 +185,58 @@ class AutopilotTest(unittest.TestCase):
         ys.write_json(ys.STATE_FILE, st)
         self.assertNotIn("missed", ys.daily_jobs(at(8)))
         self.assertEqual(self.told, [])
+
+    # ---- the "open" schedule: start when the owner first uses the laptop, 30 minutes apart
+    def open_mode(self):
+        self.keys.update(JARVIS_STUDIO_AUTOPILOT_TIMES="open", JARVIS_STUDIO_AUTOPILOT_GAP="30")
+
+    def test_open_waits_for_first_use_then_30_minutes_apart(self):
+        self.open_mode()
+        self.assertEqual(ys.auto_next(at(8)), at(12))  # nobody yet: noon at the latest
+        ys._note_open(at(8, 40))
+        self.assertEqual(ys.auto_next(at(8, 41)), at(8, 40))
+        self.log((at(8, 40), True))
+        self.assertEqual(ys.auto_next(at(8, 50)), at(9, 10))
+        self.log((at(8, 40), True), (at(9, 10), True))
+        self.assertEqual(ys.auto_next(at(9, 20)), at(9, 40))
+        self.log((at(8, 40), True), (at(9, 10), True), (at(9, 40), True))
+        self.assertIsNone(ys.auto_next(at(9, 50)))
+
+    def test_open_ignores_late_nights_and_a_locked_or_idle_laptop(self):
+        self.open_mode()
+        ys._note_open(at(1))
+        self.using = False
+        ys._note_open(at(7))
+        self.assertEqual(ys.auto_next(at(7, 5)), at(12))
+        self.using = True
+        ys._note_open(at(7, 30))
+        ys._note_open(at(10))  # only the first use counts
+        self.assertEqual(ys.auto_next(at(10, 5)), at(7, 30))
+
+    def test_open_with_a_video_already_up_today(self):
+        self.open_mode()
+        self.log((at(9, 21), True))
+        ys._note_open(at(11))
+        self.assertEqual(ys.auto_next(at(11, 1)), at(11))
+
+    def test_open_failure_retried_in_15_minutes(self):
+        self.open_mode()
+        ys._note_open(at(8))
+        self.log((at(8), False))
+        self.assertEqual(ys.auto_next(at(8, 5)), at(8, 15))
+
+    def test_open_status(self):
+        self.open_mode()
+        s = ys.autopilot_status()
+        self.assertIn("first use the laptop", s)
+        self.assertIn("30 minutes apart", s)
+
+    def test_gap_setting_in_the_fixed_times_schedule(self):
+        self.keys["JARVIS_STUDIO_AUTOPILOT_GAP"] = "30"
+        self.log((at(18), True))
+        self.assertEqual(ys.auto_next(at(18, 5)), at(18, 20))
+        self.log((at(13, 50), True))
+        self.assertEqual(ys.auto_next(at(13, 55)), at(14, 20))
 
     def test_stay_awake_is_harmless(self):
         ys._stay_awake(True)

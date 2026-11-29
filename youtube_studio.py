@@ -1824,6 +1824,9 @@ AUTO_EXTRA_TRIES = 6    # failed attempts allowed a day on top of the daily numb
 UPLOAD_TRIES = 3        # tries to upload a made-and-checked video before making another instead
 TOPUP_GAP = 1800        # seconds between the end-of-day extra videos
 BEHIND_AT = (20, 0)     # when to tell the owner that today's regular videos aren't all up yet
+OPEN_FROM = (5, 0)      # "open" schedule: using the laptop before this doesn't start the day (a late night)
+OPEN_LATEST = (12, 0)   # ... and if JARVIS runs but nobody has used the laptop by this time, it starts anyway
+OPEN_IDLE = 120         # seconds since the last key or mouse input that still count as using the laptop
 
 PICK_PROMPT = """You choose the next video for a faceless YouTube channel about {niche}, in {language}, making
 YouTube Shorts. Pick ONE topic: an evergreen, factual explainer about technology or AI that people meet every day (how
@@ -1878,6 +1881,16 @@ def auto_times() -> list[tuple[int, int]]:
     return sorted(set(out)) or [(9, 0), (14, 0), (19, 0)]
 
 
+def auto_on_open() -> bool:
+    """JARVIS_STUDIO_AUTOPILOT_TIMES=open: the day's Shorts start when the owner first uses the laptop that day."""
+    return (_key("JARVIS_STUDIO_AUTOPILOT_TIMES") or "").strip().lower() in ("open", "on open", "first open")
+
+
+def auto_gap() -> int:
+    """Seconds between the regular auto videos (JARVIS_STUDIO_AUTOPILOT_GAP in minutes, default 60)."""
+    return 60 * _int_key("JARVIS_STUDIO_AUTOPILOT_GAP", AUTO_GAP // 60, 10, 240)
+
+
 def auto_visibility() -> str:
     v = (_key("JARVIS_STUDIO_AUTOPILOT_VISIBILITY") or "public").lower()
     return v if v in ("public", "unlisted", "private") else "public"
@@ -1911,6 +1924,37 @@ def topup_time() -> tuple[int, int]:
 
 def _at(now: _dt.datetime, hm: tuple[int, int]) -> _dt.datetime:
     return now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
+
+
+def _in_use() -> bool:
+    """Someone is using the laptop now: unlocked, with keyboard or mouse input in the last OPEN_IDLE seconds."""
+    try:
+        import telegram_bot
+        return not telegram_bot.screen_locked() and telegram_bot.idle_seconds() < OPEN_IDLE
+    except Exception:
+        return True  # can't tell: JARVIS running counts
+
+
+def _note_open(now: _dt.datetime) -> None:
+    """For the "open" schedule: remember when the owner first used the laptop today (from OPEN_FROM)."""
+    if not auto_on_open() or now < _at(now, OPEN_FROM):
+        return
+    today = now.date().isoformat()
+    if _auto().get("opened_day") == today or not _in_use():
+        return
+    _auto_save(opened_day=today, opened_at=now.isoformat(timespec="seconds"))
+    log.info("studio autopilot: the laptop's first use today; the day's Shorts start now")
+
+
+def _day_start(now: _dt.datetime) -> _dt.datetime:
+    """When the "open" schedule's first video is due: the day's first use of the laptop, else OPEN_LATEST."""
+    a = _auto()
+    if a.get("opened_day") == now.date().isoformat():
+        try:
+            return _dt.datetime.fromisoformat(a["opened_at"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return _at(now, OPEN_LATEST)
 
 
 def _auto() -> dict:
@@ -1958,17 +2002,20 @@ def auto_next(now: _dt.datetime | None = None) -> _dt.datetime | None:
             return None
     else:
         return None
+    on_open = not topup and auto_on_open()
     if topup:
         due, gap = late, TOPUP_GAP
+    elif on_open:
+        due, gap = _day_start(now), auto_gap()
     else:
         times = auto_times()
-        due, gap = _at(now, times[min(uploaded, len(times) - 1)]), AUTO_GAP
+        due, gap = _at(now, times[min(uploaded, len(times) - 1)]), auto_gap()
     if entries:
         last = _dt.datetime.fromisoformat(entries[-1]["at"])
         if not entries[-1].get("ok"):
             gap = AUTO_RETRY_GAP
-        elif not topup and due <= last:
-            gap = CATCHUP_GAP  # this one's time had passed before the last one started: catch up
+        elif not topup and not on_open and due <= last:
+            gap = min(gap, CATCHUP_GAP)  # this one's time had passed before the last one started: catch up
         due = max(due, last + _dt.timedelta(seconds=gap))
     return due
 
@@ -2461,6 +2508,7 @@ class Autopilot:
 
     def tick(self, now: _dt.datetime | None = None) -> str:
         now = now or _dt.datetime.now()
+        _note_open(now)
         due = auto_next(now)
         if due is None or now < due or not ffmpeg():
             return ""
@@ -2484,18 +2532,27 @@ def autopilot_switch(on: bool) -> str:
     return autopilot_status()
 
 
-def autopilot_status() -> str:
+def _schedule_text() -> str:
+    gap = auto_gap() // 60
+    if auto_on_open():
+        return (f"starting when you first use the laptop each day (from {OPEN_FROM[0]:02}:{OPEN_FROM[1]:02}; at "
+                f"{OPEN_LATEST[0]:02}:{OPEN_LATEST[1]:02} if JARVIS is running but nobody has used it yet), {gap} "
+                f"minutes apart")
     times = ", ".join(f"{h:02}:{m:02}" for h, m in auto_times()[:max(1, auto_per_day())])
+    return f"from {times} ({gap} minutes apart at least)"
+
+
+def autopilot_status() -> str:
     if not autopilot_enabled():
         return (f"The YouTube autopilot is off. When on, it makes and uploads {auto_per_day()} Shorts a day "
-                f"({auto_visibility()}) from {times}.")
+                f"({auto_visibility()}) {_schedule_text()}.")
     today = _dt.date.today().isoformat()
     done = [e for e in _auto_entries(today) if e.get("ok")]
     failed = [e for e in _auto_entries(today) if not e.get("ok") and e.get("error")]
     nxt = auto_next()
-    parts = [f"The YouTube autopilot is on: {auto_per_day()} Shorts a day, uploaded as {auto_visibility()}, from "
-             f"{times} (an hour apart at least; after a failed try it tries again in {AUTO_RETRY_GAP // 60} "
-             f"minutes, up to {AUTO_EXTRA_TRIES} failed tries a day)."]
+    parts = [f"The YouTube autopilot is on: {auto_per_day()} Shorts a day, uploaded as {auto_visibility()}, "
+             f"{_schedule_text()}; after a failed try it tries again in {AUTO_RETRY_GAP // 60} minutes, up to "
+             f"{AUTO_EXTRA_TRIES} failed tries a day."]
     if auto_topup():
         parts.append(f"From {topup_time()[0]:02}:{topup_time()[1]:02} it adds up to {auto_topup()} more if the day "
                      f"left room (it publishes each as soon as it's made).")
@@ -2503,7 +2560,11 @@ def autopilot_status() -> str:
                                                     if done else "") + ".")
     if failed:
         parts.append(f"Last problem: {failed[-1]['error'][:200]}")
-    parts.append(f"Next: {nxt:%H:%M}." if nxt else "Done for today.")
+    now = _dt.datetime.now()
+    if nxt and nxt > now and auto_on_open() and _auto().get("opened_day") != today:
+        parts.append(f"Next: as soon as you use the laptop ({nxt:%H:%M} at the latest).")
+    else:
+        parts.append(f"Next: {nxt:%H:%M}." if nxt else "Done for today.")
     return " ".join(parts)
 
 

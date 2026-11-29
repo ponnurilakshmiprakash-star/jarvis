@@ -170,7 +170,8 @@ Shorts descriptions, so the @handle is written out too).
 
 **Autopilot** (`JARVIS_STUDIO_AUTOPILOT=on`): while JARVIS runs, it makes and uploads up to
 `JARVIS_STUDIO_AUTOPILOT_PER_DAY` Shorts a day (default 3, never more than `JARVIS_STUDIO_DAILY_LIMIT`), the first
-at or after each time in `JARVIS_STUDIO_AUTOPILOT_TIMES` (default 09:00,14:00,19:00) and at least an hour apart, as
+at or after each time in `JARVIS_STUDIO_AUTOPILOT_TIMES` (default 09:00,14:00,19:00) and at least
+`JARVIS_STUDIO_AUTOPILOT_GAP` minutes apart (default 60), as
 `JARVIS_STUDIO_AUTOPILOT_VISIBILITY` (public, unlisted or private; default public). For each one it picks a fresh
 evergreen topic (no news, prices, advice or politics, nothing the channel already covered), writes the script (with
 the originality check), has an editor pass check it for false or misleading claims (if it finds any, the script
@@ -187,6 +188,12 @@ channels whose uploads look mass-produced. It only works while the laptop is awa
 Windows may put it to sleep after a few minutes, and closing the lid usually does, so keep it plugged in and open
 around the upload times (a missed time is made up later the same day). During autopilot runs only cloud AI models
 write and review, never the small local one. Each Short is 20-45 MB in the studio folder.
+
+**Start when you open the laptop** (`JARVIS_STUDIO_AUTOPILOT_TIMES=open`): instead of fixed times, the day's
+Shorts start the first time you use the laptop that day (unlocked, with a key press or mouse move; from 05:00, so a
+late night doesn't count), one after another `JARVIS_STUDIO_AUTOPILOT_GAP` minutes apart (for example 30). If
+JARVIS is running but nobody has used the laptop by 12:00, they start then anyway. Keep the laptop on for about
+an hour and a half after you open it so all of them go up.
 
 **End-of-day extras** (`JARVIS_STUDIO_AUTOPILOT_TOPUP`, 0-3, default 0): from
 `JARVIS_STUDIO_AUTOPILOT_TOPUP_AT` (default 21:00) the autopilot uses room the day left: up to that many more
