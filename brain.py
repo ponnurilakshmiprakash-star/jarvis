@@ -2,9 +2,9 @@
 
 It chains several FREE providers and fails over automatically when one is overloaded, rate-limited or hung:
 
-    1. Primary   JARVIS_BASE_URL / JARVIS_MODEL / JARVIS_API_KEY   (default: gemini-flash-lite-latest, fast,
+    1. Primary   JARVIS_BASE_URL / JARVIS_MODEL / JARVIS_API_KEY   (default: gemini-3.1-flash-lite, fast,
                  sees the screen)
-    2.           JARVIS_RESERVE_MODELS on the primary provider (default: gemini-3.1-flash-lite: as fast, with
+    2.           JARVIS_RESERVE_MODELS on the primary provider (default: gemini-flash-lite-latest: also fast, with
                  its own free daily quota)
     3.           JARVIS_FALLBACK_MODEL on the same provider        (default: gemini-flash-latest, smarter but
                  slower and only ~20 free requests a day, so it is never asked just because another is slow)
@@ -20,8 +20,9 @@ It chains several FREE providers and fails over automatically when one is overlo
                  working offline. Needs Ollama (https://ollama.com); setup.bat downloads the model.
 Only providers whose key is in .env are used. While a screenshot is in the conversation, models that can see
 are tried first. Comma-separate several models in JARVIS_FALLBACK_MODEL / JARVIS_RESERVE_MODELS; "off" disables one.
-If a model hasn't answered after JARVIS_HEDGE_SECONDS (default 2.5), another one is asked as well and the first
-answer wins; a backup that fails is rested and the next one asked at once, so one hung model can't stall a reply.
+If a model hasn't answered after JARVIS_HEDGE_SECONDS (default 2.0), another one is asked as well and the first
+answer wins (the backups that have been quickest lately are asked first); a backup that fails is rested and the
+next one asked at once, so one hung model can't stall a reply.
 """
 from __future__ import annotations
 
@@ -58,7 +59,9 @@ import settings
 from settings import log
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-DEFAULT_MODEL = "gemini-flash-lite-latest"   # fast, and a generous free daily allowance
+# Measured 2026-11-29 on JARVIS's own requests: 3.1 Flash Lite mostly 0.9-1.7 s; Flash Lite "latest" 1-10 s.
+DEFAULT_MODEL = "gemini-3.1-flash-lite"      # fast and steady, and a generous free daily allowance
+RESERVE_MODEL = "gemini-flash-lite-latest"   # also fast, with its own free daily quota
 SMART_MODEL = "gemini-flash-latest"         # smarter, but only ~20 free requests a day: used as the backup
 MAX_STEPS = 60
 # If the model hasn't answered after this many seconds, also ask the next provider and use whichever answers
@@ -74,7 +77,8 @@ PARALLEL_SAFE = {"get_weather", "get_news", "web_search", "read_webpage", "check
                  "search_files", "find_files", "list_files", "read_file", "system_info", "read_messages",
                  "search_past_conversations", "cloud_status", "deep_think", "analyze_data", "stock_market"}
 PHONE_SCREEN = "App in front: "  # how phone.screen_map's list of the phone's screen starts
-HEDGE_AFTER = float(os.environ.get("JARVIS_HEDGE_SECONDS", "").strip() or 2.5)
+HEDGE_AFTER = float(os.environ.get("JARVIS_HEDGE_SECONDS", "").strip() or 2.0)
+UNMEASURED = 3.0   # seconds assumed for a backup that hasn't answered yet this run (when choosing which to ask)
 HEDGE_AGAIN = 6.0  # still no answer this long after the last backup was asked: ask one more
 HEDGE_MAX = 3      # backups asked per request at most (they spend free-tier requests)
 # Cloud providers: give up connecting after a few seconds (a dead connection then fails over quickly).
@@ -190,13 +194,14 @@ ACTION_CUES = {name: re.compile(rf"\b(?:{cue})", re.I) for name, cue in _ACTION_
 
 # All ~80 tool descriptions cost about 10k tokens a request: too much for Groq's free tier and the local model's
 # context, and slower everywhere. Each request is offered the everyday tools, the ones its words point to, the ones
-# used in the last turn or two, and more_tools, which switches on any other tool by name.
+# used in the last few requests, and more_tools, which switches on any other tool by name.
 CORE_TOOLS = {"web_search", "read_webpage", "get_weather", "get_news", "open_app", "open_url", "close_app",
               "play_youtube", "media_control", "set_volume", "schedule_routine", "list_routines", "cancel_routine",
               "remember", "send_message", "read_messages", "search_web_in_browser", "take_screenshot", "type_text",
               "press_keys", "window_control", "system_info", "find_files", "wait"}
 EXTRA_TOOLS_MAX = 10
 EXTRA_TOOLS_TURNS = 3  # a tool switched on with more_tools stays offered for this many requests
+RECENT_REQUESTS = 4    # a tool used in one of the last this-many requests (this one included) stays offered
 _STOPWORDS = set("""the and for with from that this these those are was were can could would will should please what
 whats how when where who which why its it's you your yours me my mine our they them their his her him she he jarvis sir
 hey just now get set make show tell give want need let lets like also into about than then there here have has had does
@@ -280,6 +285,7 @@ class Route:
     effort: str | None = None  # reasoning_effort sent to the model (Gemini: "minimal" thinking = fast answers)
     local: bool = False       # runs on this laptop (Ollama): works without internet
     hedge: bool = True        # may be asked alongside a slow route (not a model with only a few free requests)
+    speed: float = 0.0        # seconds it has taken to answer lately (moving average; 0 = not measured yet)
 
     @property
     def label(self) -> str:
@@ -316,7 +322,8 @@ def build_routes() -> list[Route]:
     # The reserve models (as fast, their own free quota) answer before the smart fallback: when the main model is
     # overloaded or out of quota, a quick answer beats a slow, deliberate one, and the fallback's few free requests
     # a day are kept for when the fast models can't answer at all.
-    for m in _models(_cfg("JARVIS_RESERVE_MODELS", default="gemini-3.1-flash-lite" if is_gemini else "")):
+    reserve = (RESERVE_MODEL if model != RESERVE_MODEL else DEFAULT_MODEL) if is_gemini else ""
+    for m in _models(_cfg("JARVIS_RESERVE_MODELS", default=reserve)):
         add(primary(m))
     for m in _models(_cfg("JARVIS_FALLBACK_MODEL", default=SMART_MODEL if is_gemini else "")):
         smart = primary(m)
@@ -554,7 +561,9 @@ another approach. Report back when it's done or you're genuinely blocked.
 - Choose sensible defaults instead of asking questions. Ask only when a wrong guess would really matter, and then \
 ask one short question.
 - For anything current or factual you aren't certain of (news, weather, prices, scores, people, releases, how-tos), \
-look it up with web_search, read_webpage, get_weather or get_news. Never invent live information.
+look it up with web_search, read_webpage, get_weather or get_news. Settled general knowledge (science, \
+nature, history, geography, definitions, maths) you answer straight from what you know, without tools. \
+Never invent live information.
 - You're offered the everyday tools plus the ones that fit this request. If you need one that isn't offered, \
 call more_tools with its name first (its description lists the others), then use it. Never say you can't do \
 something just because its tool isn't offered yet.
@@ -572,7 +581,9 @@ to their phone as text. To show them something (a file, the screen), use send_to
 no sense, ask one short question instead of guessing; never send a message, call or change anything on a guess.
 - A request marked [No wake word] was heard in conversation mode, without the wake word: it may be people talking \
 to each other, a TV, half a sentence, or your own words echoed back. If it clearly isn't meant for you, reply with \
-exactly <silent> and nothing else. If it's a question or request for you, answer it normally.
+exactly <silent> and nothing else. If it's a question or request for you, answer it normally. \
+[No wake word, owner's voice] means voice ID recognised the owner: if it follows on from what you were just \
+talking about, it's meant for you (even with a word or two misheard), so answer it.
 
 # Permission rule (very important)
 - When the user asks for something, do it fully, without asking for permission.
@@ -1020,7 +1031,9 @@ class Brain:
         conversations.record(text, reply, "user")
 
     # ---------- main loop ----------
-    def ask(self, text: str, origin: str = "user") -> str:
+    def ask(self, text: str, origin: str = "user", owner_voice: bool = False) -> str:
+        """owner_voice: voice ID recognised the owner (said with the follow-up tag, so the model knows a question
+        heard without the wake word is theirs)."""
         self.cancelled.clear()
         self.guest = origin == "guest"  # a voice that isn't the owner's (voice ID): questions only
         self.origin = origin
@@ -1034,7 +1047,7 @@ class Brain:
         tag = {"routine": "[Scheduled routine] ", "guest": "[Not the owner's voice] ",
                "telegram": "[Owner, from their phone via Telegram] ",
                "phone_app": "[Owner, from the JARVIS app on their phone] ",
-               "follow_up": "[No wake word] "}.get(origin, "")
+               "follow_up": "[No wake word, owner's voice] " if owner_voice else "[No wake word] "}.get(origin, "")
         now = _dt.datetime.now().strftime("%a %d %b %I:%M %p")
         while self._notes:  # instant shortcuts since the last request, in order
             self.messages.extend(self._notes.popleft())
@@ -1407,10 +1420,11 @@ class Brain:
         return self._pick_tools(base, 4 if route.name in ROUTE_BUDGET else EXTRA_TOOLS_MAX)
 
     def _recent_tools(self) -> set:
-        """Tools used since the request before this one (so "do that again" or "close it" still work)."""
+        """Tools used in the last few requests (so "do that again", "close it" or "show me the graph" a couple of
+        questions later still work, without a more_tools round trip)."""
         users = [i for i, m in enumerate(self.messages) if m.get("role") == "user"
                  and isinstance(m.get("content"), str) and not m["content"].startswith("[an earlier screenshot")]
-        start = users[-2] if len(users) >= 2 else 0
+        start = users[-RECENT_REQUESTS] if len(users) >= RECENT_REQUESTS else 0
         return {c["function"]["name"] for m in self.messages[start:] for c in (m.get("tool_calls") or [])
                 if isinstance(c, dict) and c.get("function")}
 
@@ -1483,6 +1497,7 @@ class Brain:
         next one asked at once, and one more is asked every HEDGE_AGAIN seconds while nobody answers (HEDGE_MAX at
         most), so a hung model can't hold the reply until its timeout. Raises the main route's error if all fail."""
         futures = {self._pool.submit(self._send, route): route}
+        started = {route.label: time.time()}
         waiting = list(backups)[:HEDGE_MAX]
         ask_next_at = time.time() + HEDGE_AFTER
         errors: dict[str, Exception] = {}
@@ -1494,16 +1509,23 @@ class Brain:
             for f in done:
                 r = futures.pop(f)
                 try:
-                    return r, f.result()
+                    response = f.result()
                 except Exception as e:
                     errors[r.label] = e
                     if r is not route:
                         _rest(r, e)
                         ask_next_at = time.time()
+                    continue
+                now = time.time()
+                _note_speed(r, now - started[r.label])
+                if r is not route and any(x is route for x in futures.values()):
+                    _note_speed(route, now - started[route.label])  # (still thinking: at least this slow)
+                return r, response
             main_running = any(r is route for r in futures.values())
             if waiting and main_running and time.time() >= ask_next_at:
                 backup = waiting.pop(0)
                 log.info("%s is slow; also asking %s", route.label, backup.label)
+                started[backup.label] = time.time()
                 futures[self._pool.submit(self._send, backup)] = backup
                 ask_next_at = time.time() + HEDGE_AGAIN
         raise errors.get(route.label) or next(iter(errors.values()))
@@ -1549,12 +1571,20 @@ def _status_error(e: APIStatusError, model: str) -> str:
 
 
 def _backups(later: list[Route], route: Route, needs_vision: bool) -> list[Route]:
-    """Routes to ask as well if `route` is slow, best first: other providers, then other models on the same one.
-    Never the local model (slower) or one whose few free requests are kept for real failures (Route.hedge)."""
+    """Routes to ask as well if `route` is slow, best first: the ones that have answered quickest lately; among
+    those not measured yet, other providers before other models on the same one. Never the local model (slower)
+    or one whose few free requests are kept for real failures (Route.hedge)."""
     now = time.time()
     ok = [r for r in later if r.down_until <= now and not r.local and r.hedge and r.model != route.model
           and (r.vision or not needs_vision)]
-    return [r for r in ok if r.client is not route.client] + [r for r in ok if r.client is route.client]
+    ok = [r for r in ok if r.client is not route.client] + [r for r in ok if r.client is route.client]
+    return sorted(ok, key=lambda r: r.speed or UNMEASURED)  # (a stable sort: ties keep the order above)
+
+
+def _note_speed(route: Route, seconds: float):
+    """Keep a moving average of how long `route` takes to answer (one very slow answer counts as 30 s at most)."""
+    seconds = min(seconds, 30.0)
+    route.speed = round(seconds if not route.speed else 0.7 * route.speed + 0.3 * seconds, 3)
 
 
 def _rest(route: Route, e: Exception):

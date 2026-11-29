@@ -281,6 +281,7 @@ class JarvisApp:
         self.busy = False
         self.state = "idle"
         self.follow_up_pending = False
+        self.owner_follow_up: str | None = None  # the last words heard without the wake word in the owner's voice
         self.confirm_listen_pending = False
         self.pending_confirm = None  # callable(bool) while a yes/no dialog is open
         self.pending_last_chance = None  # callable(bool) while a message/call is read back before it happens
@@ -888,7 +889,8 @@ class JarvisApp:
             self.current_origin = origin
             try:
                 reply = self.brain.ask(text, origin=origin if origin in ("routine", "guest", "telegram", "follow_up")
-                                       else "phone_app" if origin.startswith("phone_app") else "user")
+                                       else "phone_app" if origin.startswith("phone_app") else "user",
+                                       owner_voice=origin == "follow_up" and text == self.owner_follow_up)
             except Exception as e:  # never let the worker die
                 log.exception("brain failed")
                 reply = f"Something went wrong: {type(e).__name__}: {e}"
@@ -1215,6 +1217,7 @@ class JarvisApp:
                 self.write("GUEST", text, "you")
                 self.say("Sorry, I only take orders from my owner.")
                 return
+            self.owner_follow_up = text if tag == "follow_up" and speaker == "owner" else None
             self.handle(text, "guest" if guest else "follow_up" if tag == "follow_up" else "voice")
         elif kind == "hotkey":
             self.talk()

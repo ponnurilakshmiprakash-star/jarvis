@@ -109,6 +109,14 @@ class HedgeTests(unittest.TestCase):
         self.assertEqual(winner.label, main.label)
         self.assertEqual(len(fb.asked) - 1, brain.HEDGE_MAX)
 
+    def test_how_long_each_took_is_noted(self):
+        main, backup = route("a", "m1"), route("b", "m2")
+        fb = FakeBrain({main.label: self.hang, backup.label: lambda: "answer"})
+        fb._send_hedged(main, [backup])
+        self.assertGreater(backup.speed, 0)
+        self.assertGreaterEqual(main.speed, brain.HEDGE_AFTER)  # still thinking when the backup answered
+        self.assertLess(backup.speed, main.speed)
+
 
 class BackupChoiceTests(unittest.TestCase):
     def test_other_providers_first_then_other_models_and_never_scarce_or_local(self):
@@ -123,6 +131,27 @@ class BackupChoiceTests(unittest.TestCase):
         self.assertEqual([r.label for r in got], [text_only.label, reserve.label])
         got = brain._backups([reserve, smart, text_only, down, local], main, needs_vision=True)
         self.assertEqual([r.label for r in got], [reserve.label])  # a screenshot needs a model that can see
+
+    def test_the_quickest_lately_are_asked_first(self):
+        """2026-11-29: the first backup was nearly always Groq, which its small free tier had just rate-limited,
+        while the reserve Gemini model answered in about a second."""
+        gemini, groq = object(), object()
+        main = route("gemini", "lite", gemini)
+        reserve = route("gemini", "reserve", gemini, speed=1.2)
+        fast = route("groq", "gpt", groq, speed=0.7)
+        slow = route("omniroute", "jarvis", speed=4.0)
+        new = route("openrouter", "free")  # not measured yet
+        got = brain._backups([reserve, fast, slow, new], main, needs_vision=False)
+        self.assertEqual([r.label for r in got], [fast.label, reserve.label, new.label, slow.label])
+
+    def test_speed_is_a_moving_average_and_one_hang_counts_as_30_s(self):
+        r = route("a", "m")
+        brain._note_speed(r, 1.0)
+        self.assertEqual(r.speed, 1.0)
+        brain._note_speed(r, 2.0)
+        self.assertAlmostEqual(r.speed, 1.3)
+        brain._note_speed(r, 600.0)
+        self.assertAlmostEqual(r.speed, 0.7 * 1.3 + 0.3 * 30)
 
 
 class FailoverTests(unittest.TestCase):
@@ -152,8 +181,52 @@ class RouteOrderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {**clean, "JARVIS_API_KEY": "test"}, clear=True):
             routes = brain.build_routes()
         names = [r.model for r in routes]
-        self.assertLess(names.index("gemini-3.1-flash-lite"), names.index(brain.SMART_MODEL))
+        self.assertEqual(names[:3], ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", brain.SMART_MODEL])
         self.assertFalse(next(r for r in routes if r.model == brain.SMART_MODEL).hedge)
+
+    def test_an_older_env_main_model_keeps_the_other_as_its_reserve(self):
+        """A .env that still names Flash Lite "latest" as the main model must not lose 3.1 Flash Lite."""
+        keys = ("GROQ_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "OMNIROUTE_API_KEY", "GEMINI_API_KEY",
+                "JARVIS_FALLBACK_MODEL", "JARVIS_RESERVE_MODELS", "JARVIS_BASE_URL")
+        clean = {k: v for k, v in os.environ.items() if k not in keys}
+        env = {**clean, "JARVIS_API_KEY": "test", "JARVIS_MODEL": "gemini-flash-lite-latest"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            names = [r.model for r in brain.build_routes()]
+        self.assertEqual(names[:2], ["gemini-flash-lite-latest", "gemini-3.1-flash-lite"])
+
+
+class PromptAndToolTests(unittest.TestCase):
+    def test_general_knowledge_is_answered_without_a_search(self):
+        """2026-11-29: "who wrote Hamlet" and "why is the sky blue" each went to web_search first (+2-4 s)."""
+        rule = brain._LOOKUP_RULE.search(brain.PROMPT).group(0)
+        self.assertIn("general knowledge", rule)  # (so offline, the whole rule is swapped for the offline one)
+        self.assertIn("without tools", rule)
+
+    def test_tools_from_the_last_few_requests_stay_offered(self):
+        """2026-11-29: "show me the graph", two questions after a YouTube report, needed a more_tools round trip."""
+        msgs = [{"role": "user", "content": "report on YouTube"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "function": {"name": "youtube_studio"}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "report"},
+                {"role": "assistant", "content": "112 views."}]
+        for q in ("how many views did it get", "did the limit reach", "show me the graph"):
+            msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": "ok"}]
+        fake = mock.Mock(messages=msgs[:-1])
+        self.assertIn("youtube_studio", brain.Brain._recent_tools(fake))
+        fake.messages = msgs + [{"role": "user", "content": "what's the weather"}]
+        self.assertNotIn("youtube_studio", brain.Brain._recent_tools(fake))
+
+    def test_a_follow_up_in_the_owners_voice_says_so(self):
+        """2026-11-29: "has the three videos limit reached", in the owner's voice right after a YouTube report,
+        got <silent>."""
+        b = brain.Brain.__new__(brain.Brain)
+        b.cancelled, b._tools_version, b.history, b._notes = threading.Event(), tools.VERSION, None, []
+        b.messages = []
+        with mock.patch.object(brain.Brain, "_loop", return_value="<silent>"):
+            b.ask("has the three videos limit reached", origin="follow_up", owner_voice=True)
+            b.ask("so anyway", origin="follow_up")
+        self.assertIn("[No wake word, owner's voice] has the three", b.messages[0]["content"])
+        self.assertIn("] [No wake word] so anyway", b.messages[1]["content"])
+        self.assertIn("[No wake word, owner's voice] means", brain.PROMPT)
 
 
 class ReplyTextTests(unittest.TestCase):

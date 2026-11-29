@@ -492,16 +492,16 @@ JARVIS chains free providers and switches automatically when one is busy or rate
 
 | Provider | Free? | Why | Get a key |
 |---|---|---|---|
-| Google Gemini | Yes, no card | Main brain (Gemini Flash Lite: fast, big free allowance); can see the screen. One key also gives a reserve model (Gemini 3.1 Flash Lite, just as fast, with its own free daily quota) and a smarter but slower backup (Gemini Flash, ~20 free requests a day) | https://aistudio.google.com/apikey |
+| Google Gemini | Yes, no card | Main brain (Gemini 3.1 Flash Lite: fast and steady, big free allowance); can see the screen. One key also gives a reserve model (Gemini Flash Lite, also fast, with its own free daily quota) and a smarter but slower backup (Gemini Flash, ~20 free requests a day) | https://aistudio.google.com/apikey |
 | Groq | Yes, no card | Very fast backup brain, a backup that can see the screen (Qwen), and backup speech recognition (Whisper) | https://console.groq.com/keys |
 | OpenRouter | Yes (~50 requests/day) | Last-resort backup | https://openrouter.ai/keys |
 | Mistral | **No longer free** (paid plans only since November 2026) | Optional backup if you already pay for it | https://console.mistral.ai/api-keys |
 | OmniRoute | Yes (free, runs on this laptop) | One address for many providers' free tiers, with its own fallback between them | see below |
 
-Order JARVIS tries: Gemini Lite → Gemini 3.1 Flash Lite → Gemini Flash → Groq → Groq Qwen → Mistral (if paid) → OmniRoute
+Order JARVIS tries: Gemini 3.1 Flash Lite → Gemini Flash Lite → Gemini Flash → Groq → Groq Qwen → Mistral (if paid) → OmniRoute
 → OpenRouter → the offline brain on this laptop. While it is working with a screenshot it tries the models that can see first.
-If a model hasn't answered within 2.5 s, JARVIS also asks another one and uses whichever answers first
-(`JARVIS_HEDGE_SECONDS`). A backup that fails is skipped for a while and the next one is asked straight away, so one hung
+If a model hasn't answered within 2 s, JARVIS also asks another one and uses whichever answers first
+(`JARVIS_HEDGE_SECONDS`); the backups that have answered quickest lately are asked first. A backup that fails is skipped for a while and the next one is asked straight away, so one hung
 or overloaded model can't hold up a reply; an overloaded model is not retried, the next one answers instead. Gemini
 Flash is never asked just for speed, so its few free requests are kept for real failures.
 
