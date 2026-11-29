@@ -100,10 +100,22 @@ unless you say so.
 
 ## JARVIS calls your phone
 "Call me in 20 minutes to remind me to leave", "call me now", "tell me when Reliance crosses 1500 and call me". Your
-phone rings in Telegram and a voice reads the message (free, through CallMeBot). Once: in Telegram open
-**@CallMeBot_txtbot** and send `/start`. JARVIS rings the Telegram account in `JARVIS_CALL_ME` (your @username or
-phone number with country code), or your paired Telegram account if it has a @username. For a fixed time or every
-day, make it a routine: "every weekday at 6:30 call me to wake up".
+phone rings and a voice reads the message. Two ways:
+
+- **Twilio** (a real phone call to your number): sign up at twilio.com (free trial credit, then paid per minute
+  plus a monthly number), get a Twilio number, verify your own number (a trial account can only call verified
+  numbers) and allow calls to your country (Voice > Settings > Geo permissions). Put `TWILIO_ACCOUNT_SID`,
+  `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `JARVIS_CALL_PHONE` (yours, with country code) in `.env`. Trial
+  calls start with a short Twilio notice; press any key to hear JARVIS. If you don't answer, JARVIS tells you on
+  Telegram what the call was about.
+- **CallMeBot** (free Telegram voice calls): in Telegram open **@CallMeBot_txtbot** and send `/start` once. JARVIS
+  rings the Telegram account in `JARVIS_CALL_ME` (your @username or phone number with country code), or your
+  paired Telegram account if it has a @username. Its free line is often busy ("FLOOD"), so JARVIS retries for
+  about five minutes and then tells you.
+
+With Twilio set up JARVIS uses it and falls back to CallMeBot if it fails (`JARVIS_CALL_PROVIDER=twilio` or
+`callmebot` to use only one). For a fixed time or every day, make it a routine: "every weekday at 6:30 call me to
+wake up".
 
 ## YouTube studio: original faceless videos
 "Give me video ideas for my channel", "write a Short script about how noise-cancelling headphones work", "make a
@@ -549,8 +561,9 @@ and the conversation archive run locally.
 - **Upstox** (only if you connect it): you sign in on Upstox's own page; JARVIS keeps only the day's sign-in token,
   encrypted with your Windows login (DPAPI), in `data/upstox.json`, and talks only to Upstox. Orders you approve are
   logged in `data/orders.log`.
-- **Calls to you**: the message text and your Telegram @username (or number) go to CallMeBot, a free outside service
-  (not Telegram itself), so it can ring you and read it out. Keep private details out of call messages.
+- **Calls to you**: the message text and your number go to Twilio (if set up) or your Telegram @username to
+  CallMeBot, a free outside service (not Telegram itself), so it can ring you and read it out. Keep private details
+  out of call messages.
 - **Marketing and leads**: the brand profile (`data/marketing.json`) and leads (`data/crm.json`) stay on the laptop.
   When you ask for writing, your request and the brand profile go to the AI; a follow-up draft also sends that lead's
   notes. Nothing is sent to leads by JARVIS.
@@ -629,7 +642,7 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `security.py` — intruder alert and find my laptop · `expenses.py`
 - `market.py` — prices, watchlist, price alerts, holdings, paper trading · `broker.py` — real orders through Upstox
 - `marketing.py` — content writer, brand profile, leads and follow-ups, market research · `sitebuilder.py` — websites
-- `callme.py` — JARVIS calls your phone (Telegram, via CallMeBot)
+- `callme.py` — JARVIS calls your phone (Twilio phone call, or Telegram via CallMeBot)
 - `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp), its phone agent and quick controls
 - `phone_app.py` + `phone_app.html` — JARVIS on your phone (the home-screen app and its server)
 - `youtube_studio.py` — YouTube studio: research, original scripts, narration, stock footage, captions, thumbnail, private upload

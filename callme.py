@@ -1,25 +1,32 @@
 """JARVIS phones you: "call me in 20 minutes", "call me when Reliance goes above 1500", "call me with a reminder
-to leave for the exam". It uses CallMeBot's free Telegram voice-call service: your phone rings in Telegram and a
-voice reads the message (twice by default).
+to leave for the exam". A voice reads the message (twice by default). Two ways to ring:
 
-One-time setup: in Telegram open @CallMeBot_txtbot and send /start, which lets CallMeBot call you. JARVIS calls the
-Telegram account in JARVIS_CALL_ME (.env: your @username or your phone number with country code, like +9198...),
-or else the Telegram account paired with JARVIS, if it has a @username.
+- Twilio (when TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER and JARVIS_CALL_PHONE are in .env): a real
+  phone call to your number. Free trial credit, then paid per minute plus a monthly number; a trial account can
+  only call numbers verified in the Twilio console, and its calls start with a short Twilio notice ("press any key").
+  About a minute after the call JARVIS checks whether you answered and, if not, tells you what it was about.
+- CallMeBot (free): a Telegram voice call. In Telegram open @CallMeBot_txtbot and send /start (once); JARVIS calls
+  the Telegram account in JARVIS_CALL_ME (@username or +number), else the paired Telegram account's @username. Its
+  free shared line is often busy ("FLOOD"), so JARVIS retries a few times.
+JARVIS_CALL_PROVIDER=auto (default: Twilio when set up, falling back to CallMeBot), twilio or callmebot.
 
-Privacy: the message text goes through CallMeBot (a free outside service, not part of Telegram) so it can be read
-out on the call; nothing else is sent. Keep private details out of call messages. Calls only happen when you ask
-(or a routine or price alert you set up asks); delayed calls are kept until JARVIS restarts.
+Privacy: the message text goes through the calling service so it can be read out; nothing else is sent. Keep private
+details out of call messages. Calls only happen when you ask (or a routine or price alert you set up asks); delayed
+calls are kept until JARVIS restarts.
 """
 from __future__ import annotations
 
+import base64
 import html
 import itertools
+import json
 import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from xml.sax.saxutils import escape as _xml, quoteattr as _attr
 
 from settings import env, log
 
@@ -62,6 +69,108 @@ def who() -> str:
     return _who
 
 
+# ---------- Twilio: a real phone call ----------
+TWILIO_API = "https://api.twilio.com/2010-04-01"
+TWILIO_VOICE = env("JARVIS_CALL_VOICE", "Polly.Brian")         # a British male voice; any Twilio <Say> voice works
+TWILIO_VOICE_LANG = env("JARVIS_CALL_VOICE_LANG", "en-GB")
+WATCH_WAITS = (45, 45, 60)  # seconds: when to look at how the call went
+_TWILIO_HINTS = {
+    20003: "the Twilio Account SID or Auth Token in .env is wrong",
+    21210: "TWILIO_FROM_NUMBER isn't a number in your Twilio account",
+    21211: "JARVIS_CALL_PHONE isn't a valid number (write it with the country code, like +91 and the 10 digits)",
+    21212: "TWILIO_FROM_NUMBER isn't a valid number",
+    21215: "Twilio doesn't allow calls to that country yet: in the Twilio console open Voice > Settings > "
+           "Geo permissions and tick the country",
+    21217: "JARVIS_CALL_PHONE isn't a valid number",
+    21219: "a Twilio trial account can only call verified numbers: add yours in the Twilio console under "
+           "Phone Numbers > Verified Caller IDs",
+}
+_ENDED = {"busy": "the line was busy", "no-answer": "nobody answered", "failed": "the call failed",
+          "canceled": "the call was cancelled"}
+
+
+def _e164(number: str) -> str:
+    digits = re.sub(r"[^\d+]", "", number or "")
+    if not digits:
+        return ""
+    return digits if digits.startswith("+") else "+" + digits.lstrip("0")
+
+
+def twilio_settings() -> dict:
+    return {"sid": env("TWILIO_ACCOUNT_SID"), "token": env("TWILIO_AUTH_TOKEN"),
+            "from": _e164(env("TWILIO_FROM_NUMBER")), "to": _e164(env("JARVIS_CALL_PHONE"))}
+
+
+def twilio_ready() -> bool:
+    return all(twilio_settings().values())
+
+
+def provider() -> str:
+    """Which service rings: 'twilio' or 'callmebot' (JARVIS_CALL_PROVIDER; auto = Twilio when it's set up)."""
+    p = env("JARVIS_CALL_PROVIDER", "auto").lower()
+    if p in ("twilio", "callmebot"):
+        return p
+    return "twilio" if twilio_ready() else "callmebot"
+
+
+def _twilio_request(path: str, fields: dict | None = None, timeout: float = 30) -> tuple[int, dict]:
+    """GET (fields None) or POST to Twilio's REST API: (status, JSON). Separate so tests can replace it."""
+    cfg = twilio_settings()
+    auth = base64.b64encode(f"{cfg['sid']}:{cfg['token']}".encode()).decode()
+    data = urllib.parse.urlencode(fields).encode() if fields is not None else None
+    req = urllib.request.Request(f"{TWILIO_API}/Accounts/{cfg['sid']}/{path}", data=data,
+                                 headers={"User-Agent": "JARVIS", "Authorization": "Basic " + auth})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, raw = r.status, r.read(200_000)
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read(200_000)
+    try:
+        return status, json.loads(raw.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return status, {"message": raw.decode("utf-8", "replace")[:200]}
+
+
+def _twiml(text: str) -> str:
+    say = f"<Say voice={_attr(TWILIO_VOICE)} language={_attr(TWILIO_VOICE_LANG)}>{_xml(text)}</Say>"
+    return "<Response><Pause length=\"1\"/>" + "<Pause length=\"1\"/>".join([say] * REPEAT) + "</Response>"
+
+
+def _twilio_call(text: str) -> str:
+    cfg = twilio_settings()
+    try:
+        status, data = _twilio_request("Calls.json", {"To": cfg["to"], "From": cfg["from"], "Twiml": _twiml(text),
+                                                      "Timeout": 45})
+    except OSError as e:
+        log.warning("call me: Twilio unreachable (%s)", type(e).__name__)
+        return f"I couldn't reach Twilio ({type(e).__name__})."
+    if status in (200, 201) and data.get("sid"):
+        log.info("call me: Twilio call placed (%s)", data.get("status", ""))
+        threading.Thread(target=_twilio_watch, args=(data["sid"], text), name="call-me-watch", daemon=True).start()
+        return "Calling your phone now."
+    code = data.get("code")
+    log.warning("call me: Twilio said %s %s: %s", status, code, str(data.get("message", ""))[:300])
+    hint = _TWILIO_HINTS.get(code) if isinstance(code, int) else None
+    return (f"The call didn't go through (Twilio {code or status}: {str(data.get('message') or '')[:160]})."
+            + (f" To fix it: {hint}." if hint else ""))
+
+
+def _twilio_watch(call_sid: str, text: str) -> None:
+    """A minute or two after the call: if it wasn't answered, say so (with the message) on screen and Telegram."""
+    for wait in WATCH_WAITS:
+        time.sleep(wait)
+        try:
+            status, data = _twilio_request(f"Calls/{call_sid}.json")
+        except OSError:
+            continue
+        state = data.get("status", "") if status == 200 else ""
+        if state == "completed":
+            return
+        if state in _ENDED:
+            _tell(f"I called your phone but {_ENDED[state]}. The message was: {text}")
+            return
+
+
 def _get(url: str, timeout: float = 30) -> tuple[int, str]:
     """One HTTP GET: (status, text). Separate so tests can replace it."""
     req = urllib.request.Request(url, headers={"User-Agent": "JARVIS"})
@@ -92,24 +201,45 @@ def _tell(message: str) -> None:
 
 def _retry(text: str, tries: int) -> None:
     time.sleep(BUSY_WAIT)
-    result = call_now(text, tries)
+    result = _callmebot_call(text, tries)
     if result.startswith(BUSY_NOTE):
         return  # it tries again by itself
     _tell("The call got through on another try: your phone is ringing on Telegram." if result.startswith("Calling")
           else f"I couldn't call you: {result}")
 
 
-def call_now(text: str, _tries: int = BUSY_TRIES) -> str:
-    """Ring the owner now and read `text`. Returns what happened, in a sentence. When CallMeBot's free line is busy
-    it tries again in the background (BUSY_TRIES in all, BUSY_WAIT apart) and says how it went."""
-    global _last
-    target = who()
-    if not target:
-        return SETUP
+def _clean(text: str) -> str:
     text = re.sub(r"\s+", " ", (text or "").strip()) or "This is JARVIS calling, as you asked."
     if len(text) > MAX_TEXT:
         cut = text[:MAX_TEXT - 1]
         text = (cut.rsplit(" ", 1)[0] if " " in cut[-40:] else cut) + "…"
+    return text
+
+
+def can_call() -> bool:
+    return twilio_ready() or bool(who())
+
+
+def call_now(text: str) -> str:
+    """Ring the owner now and read `text`. Returns what happened, in a sentence. Twilio when it's set up (falling
+    back to CallMeBot if Twilio fails and JARVIS_CALL_PROVIDER isn't 'twilio'), else CallMeBot."""
+    text = _clean(text)
+    if provider() == "twilio":
+        result = _twilio_call(text)
+        if result.startswith("Calling") or env("JARVIS_CALL_PROVIDER", "auto").lower() == "twilio" or not who():
+            return result
+        log.info("call me: Twilio failed; trying CallMeBot")
+        return f"{result} Trying a Telegram call instead: {_callmebot_call(text)}"
+    return _callmebot_call(text)
+
+
+def _callmebot_call(text: str, _tries: int = BUSY_TRIES) -> str:
+    """A CallMeBot Telegram call. When its free line is busy it tries again in the background (BUSY_TRIES in all,
+    BUSY_WAIT apart) and says how it went."""
+    global _last
+    target = who()
+    if not target:
+        return SETUP
     with _lock:   # book the next free slot, then wait for it outside the lock
         now = time.time()
         slot = max(now, _last + MIN_GAP)
@@ -147,7 +277,7 @@ def call_later(text: str, minutes: float) -> str:
     minutes = float(minutes or 0)
     if minutes <= 0:
         return call_now(text)
-    if not who():
+    if not can_call():
         return SETUP
     cid = next(_ids)
     due = time.time() + minutes * 60
@@ -193,7 +323,13 @@ def call_me(action: str = "now", message: str = "", in_minutes: float = 0, which
                 _timers.pop(cid)[0].cancel()
         return f"Cancelled {len(gone)} waiting call{'s' if len(gone) != 1 else ''}." if gone else "No call matches."
     if action == "status":
-        target = who()
-        return (f"Calls go to {target} on Telegram through CallMeBot." if target else SETUP) + \
-            f" {len(_timers)} call(s) waiting."
+        if provider() == "twilio" and twilio_ready():
+            target = twilio_settings()["to"]
+            line = f"Calls go to {target[:-4]}{'*' * 4} as phone calls through Twilio."
+            if who():
+                line += f" If Twilio fails, I try a Telegram call to {who()}."
+        else:
+            target = who()
+            line = f"Calls go to {target} on Telegram through CallMeBot." if target else SETUP
+        return f"{line} {len(_timers)} call(s) waiting."
     return f"Unknown call action '{action}'."
