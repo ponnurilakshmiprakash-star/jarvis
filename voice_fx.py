@@ -77,6 +77,51 @@ class VoiceFX:
         return y.astype(np.int16).tobytes()
 
 
+class UltronFX:
+    """Ultron's offline voice: a chest-heavy, metallic machine colour on top of the Piper voice (the pitch drop
+    itself comes from playing the audio a little slower: ULTRON_PITCH in voice.py). Streaming, like VoiceFX: a slow
+    ring modulation for the synthetic grain, two short resonant echoes for the metal, and soft saturation."""
+
+    TAPS = ((0.0041, 0.34), (0.0067, 0.22), (0.013, 0.12))  # (delay s, level): comb-like metallic resonance
+    RING_HZ, RING_DEPTH = 41.0, 0.22
+
+    def __init__(self, rate: int):
+        from scipy.signal import lfilter_zi
+        self.rate = rate
+        self.filters = [_biquad("highpass", 75, rate), _biquad("peak", 190, rate, q=0.8, gain_db=5.0),
+                        _biquad("peak", 1400, rate, q=1.1, gain_db=2.5), _biquad("lowpass", 6200, rate, q=0.7)]
+        self.zi = [lfilter_zi(b, a) * 0.0 for b, a in self.filters]
+        self.delays = [(max(1, int(d * rate)), g) for d, g in self.TAPS]
+        self.tail = np.zeros(max(d for d, _ in self.delays), dtype=np.float64)
+        self.phase = 0.0
+        self._odd = b""
+
+    def process(self, pcm: bytes) -> bytes:
+        from scipy.signal import lfilter
+        pcm = self._odd + pcm
+        if len(pcm) % 2:
+            pcm, self._odd = pcm[:-1], pcm[-1:]
+        else:
+            self._odd = b""
+        if not pcm:
+            return b""
+        x = np.frombuffer(pcm, dtype=np.int16).astype(np.float64)
+        for i, (b, a) in enumerate(self.filters):
+            x, self.zi[i] = lfilter(b, a, x, zi=self.zi[i])
+        n = len(x)
+        t = self.phase + 2 * math.pi * self.RING_HZ * np.arange(n) / self.rate
+        self.phase = float((self.phase + 2 * math.pi * self.RING_HZ * n / self.rate) % (2 * math.pi))
+        x = x * (1 - self.RING_DEPTH + self.RING_DEPTH * np.sin(t))
+        hist = np.concatenate([self.tail, x])
+        start = len(self.tail)
+        y = x.copy()
+        for d, g in self.delays:
+            y += g * hist[start - d:start - d + n]
+        self.tail = hist[-len(self.tail):]
+        y = np.tanh(y / 32768 * 1.5) / math.tanh(1.5) * 32768 * 0.78  # soft saturation, with headroom
+        return np.clip(y, -32768, 32767).astype(np.int16).tobytes()
+
+
 # ---------- HUD sounds ----------
 def _tone(freqs, dur, rate, vol=0.22, attack=0.004, decay=None, glide_to=None):
     n = int(rate * dur)

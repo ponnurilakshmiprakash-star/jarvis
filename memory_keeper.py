@@ -24,6 +24,7 @@ import threading
 import time
 
 import conversations
+import empathy
 from settings import DATA, env, log, read_json, write_json
 
 STATE = DATA / "memory_keeper.json"
@@ -53,7 +54,11 @@ Write each fact as one short sentence in the third person ("Studies computer sci
 dates. Don't repeat a saved fact; if one has changed, give its number in "replaces". At most 10 facts; none is fine.
 Also summarise each day that appears: 1-3 sentences on what the owner did, asked about or decided (extend the \
 summary already saved for that day, if there is one; skip trivial chit-chat).
-Reply with JSON only: {"facts": [{"text": "...", "replaces": null}], "days": {"YYYY-MM-DD": "..."}}"""
+And list upcoming events in the owner's life that a caring friend would ask about afterwards (an exam, interview, \
+match, trip, performance, doctor's appointment, a big meeting), with the event's date and a few words naming it \
+("the maths exam"); only events with a date you can work out.
+Reply with JSON only: {"facts": [{"text": "...", "replaces": null}], "days": {"YYYY-MM-DD": "..."}, \
+"checkins": [{"date": "YYYY-MM-DD", "about": "..."}]}"""
 
 _lock = threading.Lock()
 _thread: threading.Thread | None = None
@@ -162,6 +167,11 @@ def apply(memory, data: dict, batch: list[dict]) -> tuple[int, int, int]:
     for day, note in notes.items():
         if str(day)[:10] in seen and isinstance(note, str) and not secret(note):
             days += conversations.set_day_note(str(day), note)
+    events = data.get("checkins") if isinstance(data.get("checkins"), list) else []
+    earliest = min(seen) if seen else ""
+    for item in events[:5]:  # (empathy.py asks how each went, once, after the date)
+        if isinstance(item, dict) and str(item.get("date", ""))[:10] >= earliest and not secret(str(item)):
+            empathy.add_checkin(str(item.get("date", "")), str(item.get("about", "")))
     return added, updated, days
 
 

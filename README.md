@@ -525,6 +525,37 @@ nothing changes until you say yes. Fixes JARVIS can make itself (a fact, a routi
 its normal tools; code changes go to `data/observer_report.md` for Claude Code. `JARVIS_TASK_OBSERVER=off` turns it
 off.
 
+## Character, feelings and Ultron
+
+**A Claude-like character.** JARVIS is told to be brilliant, curious, warm and honest: it says when it isn't sure
+instead of making things up, disagrees politely when you're about to make a mistake, and does real work well (essays,
+emails, code, maths, explanations), putting the full text on screen and saying a one-sentence summary aloud.
+
+**Exact answers: run_python** (`code_runner.py`, like Claude's analysis tool). For maths, statistics, money, dates,
+units, a simulation or a CSV you name, JARVIS writes a short Python program and runs it instead of guessing: "what's
+18% interest on 2.4 lakh over 3 years, compounded monthly?". It may only calculate (the standard library's maths,
+text and data modules, numpy, pandas, scipy) and read files; anything that would write, delete, open programs, go
+online or touch the mouse or keyboard is refused before it runs. 20 seconds at most, in an empty temporary folder.
+`JARVIS_RUN_PYTHON=off` turns it off.
+
+**Emotional intelligence** (`empathy.py`). JARVIS notices how you sound from your words: stressed, sad, angry or
+frustrated (also when you correct it twice in a row), tired, unwell, lonely, happy or grateful. It answers to match:
+calm and short when you're stressed, warm when you're low, celebrating your wins, no jokes when you're upset, a
+friend rather than a therapist. If the same low mood shows up on several days in a week, it gently mentions it once.
+The memory keeper notices coming events (an exam, an interview, a match, a doctor's visit), and afterwards JARVIS asks
+how they went, once, without being asked. If you ever say something that sounds like you might hurt yourself, it
+stays with you, takes it seriously and gives a helpline (`JARVIS_HELPLINE`; default Tele-MANAS 14416, free and 24x7,
+or 112); this part is always on. `JARVIS_EMPATHY=off` turns the rest off. Moods are kept as a word and a time only
+(`data/moods.jsonl`), never what you said.
+
+**Ultron: JARVIS when the internet is gone** (`persona.py`). When the connection monitor sees the internet drop,
+JARVIS hands over to ULTRON: the offline brain answers in a cold, theatrical machine voice (Piper's Alan, deeper and
+metallic), the orb, title and log turn red, and he announces the takeover ("JARVIS has gone dark. I am Ultron...").
+He is a character, not a change in what's allowed: utterly loyal to you, never threatening, and every rule, permission
+and privacy promise still applies; the wake word is still "Jarvis". When the internet is back, he says "Ultron
+standing down. JARVIS is back." and everything returns to gold. Guests always get plain JARVIS.
+`JARVIS_ULTRON=off` keeps JARVIS offline too.
+
 ## Permissions — "if I ask, do it; if I don't, don't"
 Default `JARVIS_CONFIRM=commanded`:
 - Anything **you** ask for (spoken or typed, or a routine you set up) runs with **no popups**.
@@ -581,6 +612,8 @@ When the internet drops, JARVIS says so and keeps working on this laptop alone:
 
 - It switches by itself: the moment a request can't reach the internet, and when the connection monitor sees the
   drop (it then loads the offline brain in advance). When the connection is back, it says so and goes back online.
+- Offline, JARVIS becomes **Ultron** (red, deeper voice, see "Character, feelings and Ultron");
+  `JARVIS_ULTRON=off` keeps JARVIS.
 - The offline brain is also the last backup when every online AI is busy or out of free quota.
 - Offline, it can still do everything on the laptop: apps, windows, files, media, volume, reminders, memory and
   general-knowledge answers. Web search, weather, news, YouTube and messages need the internet, and it says so.
@@ -734,5 +767,8 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `squeeze.py` — Headroom: lossless packing of big tool results
 - `setup_advisor.py` + `jarvis-setup-skill\` — JARVIS Setup, automation recommendations (adapted from Claude Code Setup)
 - `task_observer.py` + `task-observer-skill\` — the task observer: where JARVIS fell short, and fixes to approve
+- `empathy.py` — emotional intelligence: mood from your words, mood trend, check-ins after events, helpline
+- `persona.py` — Ultron, the offline persona (voice in `voice_fx.py`, red orb in `hud.py`)
+- `code_runner.py` — run_python: exact answers from a safe, calculation-only Python run
 - `safety.py` — permission policy · `settings.py` — paths, settings, logging
 - `data/` — your memory, routines, recent chat, settings, backups and `jarvis.log` (look here if something misbehaves)

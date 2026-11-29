@@ -77,11 +77,12 @@ def suits(text: str) -> bool:
     return bool(letters) and sum(1 for c in letters if ord(c) < 0x250) / len(letters) > 0.8
 
 
-def synth(text: str) -> tuple[bytes, int]:
-    """16-bit mono PCM and its sample rate."""
+def synth(text: str, speed: float | None = None) -> tuple[bytes, int]:
+    """16-bit mono PCM and its sample rate. speed: >1 is faster (default JARVIS_PIPER_SPEED)."""
     from piper import SynthesisConfig
     with _lock:
         voice = _engine()
-        chunks = list(voice.synthesize(text, syn_config=SynthesisConfig(length_scale=1.0 / max(0.5, SPEED))))
+        scale = 1.0 / max(0.5, speed or SPEED)
+        chunks = list(voice.synthesize(text, syn_config=SynthesisConfig(length_scale=scale)))
     rate = chunks[0].sample_rate if chunks else voice.config.sample_rate
     return b"".join(c.audio_int16_bytes for c in chunks), int(rate)

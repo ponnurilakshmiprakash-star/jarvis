@@ -20,6 +20,16 @@ STATES = {  # spin (rad/s), brightness, fragment speed, base colour
     "speaking": (0.65, 1.00, 1.9, (255, 190, 60)),
     "retrying": (0.40, 0.85, 1.0, (255, 92, 40)),
 }
+# Ultron (the offline persona, persona.py): the same orb in a deep machine red, turning a little faster.
+ULTRON_STATES = {
+    "idle": (0.30, 0.74, 1.3, (230, 28, 22)),
+    "listening": (0.70, 1.00, 2.0, (255, 60, 40)),
+    "thinking": (1.55, 0.96, 3.8, (220, 20, 16)),
+    "working": (2.10, 1.00, 5.0, (205, 14, 10)),
+    "speaking": (0.85, 1.00, 2.3, (255, 48, 30)),
+    "retrying": (0.40, 0.85, 1.0, (160, 20, 60)),
+}
+THEME = "jarvis"  # "ultron" switches every orb to ULTRON_STATES (it fades across over a second or so)
 
 
 class Orb:
@@ -76,7 +86,8 @@ class Orb:
         now = time.time()
         dt = min(0.1, now - self.last)
         self.last = now
-        spin_t, bright_t, frag_t, col_t = STATES.get(state, STATES["idle"])
+        palette = ULTRON_STATES if THEME == "ultron" else STATES
+        spin_t, bright_t, frag_t, col_t = palette.get(state, palette["idle"])
         k = min(1.0, dt * 3.0)  # ease towards the target look
         self.cur[0] += (spin_t - self.cur[0]) * k
         self.cur[1] += (bright_t - self.cur[1]) * k

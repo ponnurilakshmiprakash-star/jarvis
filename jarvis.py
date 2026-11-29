@@ -63,6 +63,7 @@ import phone_app  # noqa: E402
 import playing  # noqa: E402
 import marketing  # noqa: E402
 import memory_keeper  # noqa: E402
+import persona  # noqa: E402
 import background as bg_jobs  # noqa: E402  (the app's own 'background' flag is a bool)
 from memory import History, Memory  # noqa: E402
 from monitor import Monitor, in_quiet_hours  # noqa: E402
@@ -71,6 +72,7 @@ from settings import log  # noqa: E402
 
 BG, PANEL, GOLD, DIM, TEXT, STEEL, RED, ALERT = ("#05070d", "#0b0f17", "#ffb627", "#7a5212", "#f3e9d6",
                                                  "#7dd3fc", "#f87171", "#ff8a3d")
+ULTRON_RED = "#ff2a1f"  # the offline persona's colour (persona.py)
 IPC_PORT = int(settings.env("JARVIS_PORT", "47653"))
 HOTKEY_TEXT = "Ctrl+Alt+J"
 DESK_HOTKEY_TEXT = "Ctrl+Alt+H"
@@ -341,6 +343,7 @@ class JarvisApp:
                                probe_host=self.brain.base_url, on_network=self._network_changed)
         self.brain.online = lambda: self.monitor.online
         voice.IS_OFFLINE = self.brain.offline  # offline: local speech recognition and the built-in voice
+        persona.on_change(lambda mode: self.ui_q.put(("persona", mode)))  # Ultron re-themes the window
         self.monitor.start()
         self.routines.start()
         self.message_watcher = messaging.MessageWatcher(on_new=self._on_new_messages)
@@ -469,7 +472,8 @@ class JarvisApp:
         self.overlay_photo = ImageTk.PhotoImage(Image.new("RGB", (overlay_size, overlay_size), (0, 0, 0)))
         self.renderer = OrbRenderer(self.orb_size, overlay_size)
 
-        tk.Label(root, text="J . A . R . V . I . S", fg=GOLD, bg=BG, font=("Consolas", 18, "bold")).pack(pady=(12, 0))
+        self.title_lbl = tk.Label(root, text="J . A . R . V . I . S", fg=GOLD, bg=BG, font=("Consolas", 18, "bold"))
+        self.title_lbl.pack(pady=(12, 0))
         self.status_lbl = tk.Label(root, text="ONLINE", fg=DIM, bg=BG, font=("Consolas", 10))
         self.status_lbl.pack()
 
@@ -576,6 +580,8 @@ class JarvisApp:
                          padx=8 if small else 12, pady=2 if small else 4, cursor="hand2")
 
     def write(self, who: str, text: str, tag: str):
+        if who == "JARVIS" and persona.is_ultron():
+            who = "ULTRON"
         self.desk.note(who, text, tag)  # the holo desk's conversation panel (memory only)
         self.log.configure(state="normal")
         if who:
@@ -1076,8 +1082,21 @@ class JarvisApp:
             self.renderer.target = None  # nothing on screen: don't spend CPU drawing
         self.root.after(60, self.pump)
 
+    def _apply_persona(self, mode: str):
+        """Ultron (offline) or JARVIS: the orb's colours, the title and how replies are labelled."""
+        import hud
+        ultron = mode == persona.ULTRON
+        hud.THEME = mode
+        colour = ULTRON_RED if ultron else GOLD
+        self.title_lbl.configure(text="U . L . T . R . O . N" if ultron else "J . A . R . V . I . S", fg=colour)
+        self.root.title(persona.NAMES[mode])
+        self.log.tag_config("jarvis", foreground=colour)
+        self.caption.configure(fg=colour)
+
     def _on_event(self, kind, val):
-        if kind == "phone_request":  # from the JARVIS app on the phone: the answer goes back there
+        if kind == "persona":  # the internet dropped (Ultron) or came back (JARVIS)
+            self._apply_persona(val)
+        elif kind == "phone_request":  # from the JARVIS app on the phone: the answer goes back there
             text, origin = val
             self.write("📱 YOU", text, "you")
             self._queue_for_brain(text, origin)

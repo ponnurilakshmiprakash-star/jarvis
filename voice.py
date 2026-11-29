@@ -223,6 +223,24 @@ def sound(kind: str):
         voice_fx.play(kind)
 
 
+ULTRON_PITCH = 0.86  # Ultron's audio plays at 86% speed: about 2.6 semitones deeper...
+ULTRON_SPEED = 1.12  # ...and Piper speaks 12% faster, so his pace stays close to normal
+
+
+def _ultron() -> bool:
+    import persona
+    return persona.is_ultron()
+
+
+def _ultron_fx(rate: int):
+    try:
+        import voice_fx
+        return voice_fx.UltronFX(rate)
+    except Exception as e:
+        log.info("Ultron's voice effect unavailable (%s)", e)
+        return None
+
+
 def _fx(rate: int):
     if not VOICE_EFFECT:
         return None
@@ -1159,18 +1177,19 @@ class Speaker:
 
         def synth_all():
             fx = None
+            ultron = _ultron()  # offline persona: deeper (played slower, said faster) and metallic
             try:
                 for part in parts:
                     if self._halted():
                         break
-                    audio, rate = piper_voice.synth(part)
+                    audio, rate = piper_voice.synth(part, ULTRON_SPEED if ultron else None)
                     audio = audio + b"\0" * int(rate * (0.12 + SENTENCE_GAP)) * 2  # a pause between sentences
-                    fx = fx or _fx(rate)
+                    fx = fx or (_ultron_fx(rate) if ultron else _fx(rate))
                     if fx:
                         audio = fx.process(audio)
                     with lock:
                         pcm.extend(audio)
-                        state["rate"] = rate
+                        state["rate"] = int(rate * ULTRON_PITCH) if ultron else rate
                     first.set()
             except Exception as e:
                 state["error"] = e

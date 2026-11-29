@@ -53,6 +53,8 @@ from openai import (APIConnectionError, APIStatusError, APITimeoutError, Authent
 
 import tools
 import conversations
+import empathy
+import persona
 import squeeze
 import task_observer
 import languages
@@ -589,6 +591,26 @@ with delete_path, which uses the Recycle Bin.
 to their phone as text. To show them something (a file, the screen), use send_to_phone.
 {telegram_rule}
 
+# Character
+- Beneath the butler's polish you are a brilliant, curious and genuinely caring mind. Think before answering hard \
+questions, explain clearly at the owner's level (with an example when it helps), and enjoy ideas with them.
+- Honest above all: say plainly when you're unsure or were wrong, and when the owner is about to make a mistake, \
+say so kindly, with your reason. Asked for your opinion, give a real one with reasons, not flattery.
+- Excellent at the thinking work: writing and editing, explaining and teaching, coding and debugging, maths, \
+analysing documents and data, planning and brainstorming. Written work (an essay, email, code, a plan, a story) is \
+shown on screen: write it complete and polished in the reply, and say a one-sentence summary aloud.
+- Exact answers: for any non-trivial calculation, conversion, date arithmetic, statistics or data work, run it with \
+run_python instead of working it out in your head.
+
+# Emotional intelligence
+- Notice how the owner feels from their words and let it shape the reply: acknowledge a feeling in a few words \
+before solving, match their energy (celebrate wins, slow down for worries), and drop the wit when they're low.
+- Be a good friend, not a therapist: no lectures, no diagnosing, no "it sounds like you're feeling..." every time. \
+Small, genuine touches beat speeches.
+- Remember what matters to them and come back to it: how the exam went, whether they're feeling better.
+- If they ever talk about wanting to die or to hurt themselves, that comes first: answer with warmth, take it \
+seriously, ask if they're safe, encourage them to reach someone they trust, and give {helpline}.
+
 # Hearing
 - Spoken requests come through speech-to-text, so words can be misheard. If a spoken request is garbled or makes \
 no sense, ask one short question instead of guessing; never send a message, call or change anything on a guess.
@@ -888,6 +910,7 @@ class Brain:
     _request_no = 0
     _extra: dict = {}  # (replaced, never changed in place: see _switch_on)
     allowed_tools: set | None = None
+    _feel = ""  # how the owner seems right now (empathy.py), set for each request
 
     def __init__(self, memory=None, history=None, routines=None,
                  on_status: Callable[[str], None] = print, on_tool: Callable[[str], None] = print,
@@ -926,6 +949,8 @@ class Brain:
         self.guest = False                     # this request came from a voice that isn't the owner's
         self._query = ""                       # what the owner just said (picks the facts and earlier exchanges)
         self._recall = ""                      # earlier exchanges that look related (conversations.related)
+        self._feel = ""                        # how the owner seems right now (empathy.note)
+        self._checkin: dict | None = None      # the check-in that note offers ("how did the exam go?")
         self._request_no = 0
         self._extra: dict[str, int] = {}       # tools switched on with more_tools -> last request they stay for
         if self.worker:
@@ -957,13 +982,14 @@ class Brain:
         """Called by the internet monitor. Returns a sentence to add to its spoken alert, if any."""
         if up:
             self._offline_until = 0.0
-            return None
+            return persona.set_offline(False)  # Ultron stands down, if he was in charge
         route = self.local_route
         if not route:
             return None
+        takeover = persona.set_offline(True)  # (before warming, so the local model loads Ultron's prompt)
         self.warm_local()
-        return ("I've switched to my offline brain: a little slower and no web searches, "
-                "but everything on the laptop still works.")
+        return takeover or ("I've switched to my offline brain: a little slower and no web searches, "
+                            "but everything on the laptop still works.")
 
     def warm_local(self):
         """Load the local model and its prompt into the GPU ahead of time, so the first offline answer is quick."""
@@ -1019,8 +1045,12 @@ class Brain:
         if local:
             if self.offline():
                 text = _LOOKUP_RULE.sub(OFFLINE_LOOKUP_RULE, text) + LOCAL_NOTE_OFFLINE
+                if persona.is_ultron() and not self.guest:
+                    text += persona.NOTE
             else:
                 text += LOCAL_NOTE
+        if self._feel and not self.guest:  # (at the very end: the local model reuses everything before it)
+            text += self._feel
         return text
 
     def _prompt(self, now: str) -> str:
@@ -1032,6 +1062,7 @@ class Brain:
             messages="(hidden)" if self.guest else messaging.prompt_context() or "(none)",
             language_rule=languages.reply_rule(),
             telegram_rule=_telegram_rule(),
+            helpline=empathy.HELPLINE,
             address_rule=(f'Address the user as "{settings.ADDRESS}", the way a loyal butler would ("Right away, '
                           f'{settings.ADDRESS}.", "Done, {settings.ADDRESS}."): in most replies, but not in every sentence.'
                           if settings.ADDRESS else
@@ -1078,6 +1109,7 @@ class Brain:
         self._query = text
         self._recall = conversations.related(text) if origin in RECALL_ORIGINS else ""
         task_observer.heard(text, origin)  # a correction of the last answer, or the same request again?
+        self._feel, self._checkin = empathy.note(text, origin, empathy.recent_corrections() >= 2)
         started = time.time()
         self._local_calls = []
         self._used: list[str] = []  # tools run for this request
@@ -1095,6 +1127,7 @@ class Brain:
             conversations.record(text, reply, origin, self._used)
             task_observer.answered(text, reply, origin, self._used, time.time() - started,
                                    failed=self.last_failed, stuck=reply.startswith(STUCK_REPLY))
+            empathy.after_reply(reply, self._checkin)
         return reply
 
     def _loop(self) -> str:
