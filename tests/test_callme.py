@@ -24,7 +24,7 @@ NOAUTH = (JS + "<p>Checking Authorization for @someone_test... Using bot: @CallM
 TWO = JS + "<p>ERROR: Two calls to the same user (@someone_test) within 65 seconds is not allowed.</p>"
 DISABLED = HEAD + "<p>Error: Calls disabled in the Telegram Security Settings</p>"
 ENV = ("JARVIS_CALL_ME", "JARVIS_CALL_PROVIDER", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER",
-       "JARVIS_CALL_PHONE")
+       "JARVIS_CALL_PHONE", "JARVIS_NTFY_TOPIC", "JARVIS_NTFY_SERVER", "JARVIS_NTFY_TOKEN")
 
 
 def settle(name):
@@ -42,7 +42,7 @@ class CallMeTest(unittest.TestCase):
             os.environ.pop(k, None)
         os.environ["JARVIS_CALL_ME"] = "@someone_test"
         self.patch = {n: getattr(callme, n) for n in ("MIN_GAP", "BUSY_WAIT", "WATCH_WAITS", "_get",
-                                                      "_twilio_request")}
+                                                      "_twilio_request", "_ntfy_post")}
         callme.MIN_GAP, callme.BUSY_WAIT, callme.WATCH_WAITS = 0, 0, (0, 0)
         self.told = []
         self.notify = tools.NOTIFY
@@ -182,6 +182,93 @@ class CallMeTest(unittest.TestCase):
         s = callme.call_me("status")
         self.assertIn("+91800000****", s)
         self.assertNotIn("+918000000000", s)
+
+    # ---- ntfy
+    def ntfy_on(self, ok=True):
+        os.environ["JARVIS_NTFY_TOPIC"] = "jarvis-test-topic"
+        sent = []
+
+        def post(url, text, headers, timeout=20):
+            sent.append((url, text, headers))
+            if ok:
+                return 200, '{"id":"x1"}'
+            return 429, '{"code":42901,"http":429,"error":"limit reached: too many requests"}'
+        callme._ntfy_post = post
+        return sent
+
+    def test_ntfy_when_callmebot_is_busy(self):
+        sent = self.ntfy_on()
+        calls = self.replies(FLOOD, GOOD)
+        r = callme.call_now("Wake up")
+        self.assertEqual(r, f"{callme.BUSY_NOTE}, so I sent you an urgent alert through ntfy instead.")
+        settle("call-me-retry")
+        self.assertEqual(len(calls), 1)  # no more tries once the alert went out
+        url, text, headers = sent[0]
+        self.assertEqual((url, text), ("https://ntfy.sh/jarvis-test-topic", "Wake up"))
+        self.assertEqual((headers["Priority"], headers["Title"]), ("5", "JARVIS is calling"))
+        self.assertNotIn("Authorization", headers)
+
+    def test_ntfy_failing_keeps_retrying_the_call(self):
+        self.ntfy_on(ok=False)
+        calls = self.replies(FLOOD, GOOD)
+        self.assertTrue(callme.call_now("hi").startswith(callme.BUSY_NOTE + " (too many calls)"))
+        settle("call-me-retry")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.told, ["The call got through on another try: your phone is ringing on Telegram."])
+
+    def test_ntfy_after_a_failed_call(self):
+        sent = self.ntfy_on()
+        self.replies(NOAUTH)
+        r = callme.call_now("hi")
+        self.assertTrue(r.startswith("The call didn't go through"), r)
+        self.assertTrue(r.endswith("Sent an urgent alert to your phone (ntfy)."), r)
+        self.assertEqual(len(sent), 1)
+
+    def test_ntfy_only_without_telegram(self):
+        os.environ.pop("JARVIS_CALL_ME")
+        sent = self.ntfy_on()
+        calls = self.replies()
+        self.assertEqual(callme.provider(), "ntfy")
+        self.assertTrue(callme.can_call())
+        self.assertEqual(callme.call_now("hi"), "Sent an urgent alert to your phone (ntfy).")
+        self.assertEqual((len(sent), calls), (1, []))
+
+    def test_scheduled_ntfy_alert_is_not_a_failure(self):
+        os.environ.pop("JARVIS_CALL_ME")
+        sent = self.ntfy_on()
+        callme.call_later("hi", 0.0005)
+        time.sleep(0.3)
+        self.assertEqual((len(sent), self.told), (1, []))
+
+    def test_one_named_service_means_no_ntfy(self):
+        sent = self.ntfy_on()
+        os.environ["JARVIS_CALL_PROVIDER"] = "callmebot"
+        self.replies(NOAUTH)
+        callme.call_now("hi")
+        self.assertEqual(sent, [])
+
+    def test_twilio_failing_without_telegram_sends_ntfy(self):
+        os.environ.pop("JARVIS_CALL_ME")
+        self.twilio_on()
+        sent = self.ntfy_on()
+        self.twilio_replies((400, {"code": 21219, "message": "unverified"}))
+        r = callme.call_now("hi")
+        self.assertIn("Twilio 21219", r)
+        self.assertTrue(r.endswith("Sent an urgent alert to your phone (ntfy)."), r)
+        self.assertEqual(len(sent), 1)
+
+    def test_ntfy_error_and_status_hides_the_topic(self):
+        os.environ.pop("JARVIS_CALL_ME")
+        self.ntfy_on(ok=False)
+        r = callme.call_now("hi")
+        self.assertIn("ntfy 429: limit reached", r)
+        s = callme.call_me("status")
+        self.assertIn("jarvis-****", s)
+        self.assertNotIn("jarvis-test-topic", s)
+        os.environ["JARVIS_CALL_ME"] = "@someone_test"
+        s = callme.call_me("status")
+        self.assertIn("@someone_test", s)
+        self.assertIn("urgent alert through ntfy (topic jarvis-****)", s)
 
 
 if __name__ == "__main__":

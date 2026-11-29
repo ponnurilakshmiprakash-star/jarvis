@@ -112,9 +112,15 @@ phone rings and a voice reads the message. Two ways:
   rings the Telegram account in `JARVIS_CALL_ME` (your @username or phone number with country code), or your
   paired Telegram account if it has a @username. Its free line is often busy ("FLOOD"), so JARVIS retries for
   about five minutes and then tells you.
+- **ntfy** (free, works anywhere with internet): not a call, but an urgent alert that buzzes hard and pops up on
+  your phone. Install the free **ntfy** app, tap **+** and subscribe to a private topic name (hard to guess, like
+  `jarvis-` and random letters: anyone who knows the name can read the alerts), then put the same name in `.env`
+  as `JARVIS_NTFY_TOPIC`. JARVIS sends it when a call can't get through (CallMeBot busy or failing). For the
+  loudest alert, turn on "Keep alerting for highest priority" in ntfy's settings (if your version has it) and let
+  ntfy's urgent notifications override Do Not Disturb.
 
-With Twilio set up JARVIS uses it and falls back to CallMeBot if it fails (`JARVIS_CALL_PROVIDER=twilio` or
-`callmebot` to use only one). For a fixed time or every day, make it a routine: "every weekday at 6:30 call me to
+JARVIS tries Twilio first when it's set up, then CallMeBot, then ntfy (`JARVIS_CALL_PROVIDER=twilio`, `callmebot`
+or `ntfy` to use only one). For a fixed time or every day, make it a routine: "every weekday at 6:30 call me to
 wake up".
 
 ## YouTube studio: original faceless videos
@@ -562,8 +568,9 @@ and the conversation archive run locally.
   encrypted with your Windows login (DPAPI), in `data/upstox.json`, and talks only to Upstox. Orders you approve are
   logged in `data/orders.log`.
 - **Calls to you**: the message text and your number go to Twilio (if set up) or your Telegram @username to
-  CallMeBot, a free outside service (not Telegram itself), so it can ring you and read it out. Keep private details
-  out of call messages.
+  CallMeBot, a free outside service (not Telegram itself), so it can ring you and read it out. ntfy alerts go to
+  ntfy.sh, a free public server: anyone who knows your topic name can read them, and it keeps them about 12 hours.
+  Keep private details out of call messages.
 - **Marketing and leads**: the brand profile (`data/marketing.json`) and leads (`data/crm.json`) stay on the laptop.
   When you ask for writing, your request and the brand profile go to the AI; a follow-up draft also sends that lead's
   notes. Nothing is sent to leads by JARVIS.
@@ -642,7 +649,7 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `security.py` — intruder alert and find my laptop · `expenses.py`
 - `market.py` — prices, watchlist, price alerts, holdings, paper trading · `broker.py` — real orders through Upstox
 - `marketing.py` — content writer, brand profile, leads and follow-ups, market research · `sitebuilder.py` — websites
-- `callme.py` — JARVIS calls your phone (Twilio phone call, or Telegram via CallMeBot)
+- `callme.py` — JARVIS calls your phone (Twilio phone call, Telegram via CallMeBot, or an ntfy alert)
 - `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp), its phone agent and quick controls
 - `phone_app.py` + `phone_app.html` — JARVIS on your phone (the home-screen app and its server)
 - `youtube_studio.py` — YouTube studio: research, original scripts, narration, stock footage, captions, thumbnail, private upload

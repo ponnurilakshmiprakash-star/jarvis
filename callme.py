@@ -8,7 +8,11 @@ to leave for the exam". A voice reads the message (twice by default). Two ways t
 - CallMeBot (free): a Telegram voice call. In Telegram open @CallMeBot_txtbot and send /start (once); JARVIS calls
   the Telegram account in JARVIS_CALL_ME (@username or +number), else the paired Telegram account's @username. Its
   free shared line is often busy ("FLOOD"), so JARVIS retries a few times.
-JARVIS_CALL_PROVIDER=auto (default: Twilio when set up, falling back to CallMeBot), twilio or callmebot.
+- ntfy (free): not a call but an urgent alert that buzzes and pops up on your phone, anywhere with internet.
+  Install the ntfy app, subscribe to a private topic name and put the same name in JARVIS_NTFY_TOPIC. JARVIS sends
+  it when the call can't get through (CallMeBot busy or failing), or on its own when there's no Telegram account.
+JARVIS_CALL_PROVIDER=auto (default: Twilio when set up, else CallMeBot, with ntfy as the fallback), or twilio,
+callmebot or ntfy to use only that one.
 
 Privacy: the message text goes through the calling service so it can be read out; nothing else is sent. Keep private
 details out of call messages. Calls only happen when you ask (or a routine or price alert you set up asks); delayed
@@ -106,11 +110,14 @@ def twilio_ready() -> bool:
 
 
 def provider() -> str:
-    """Which service rings: 'twilio' or 'callmebot' (JARVIS_CALL_PROVIDER; auto = Twilio when it's set up)."""
+    """Which service goes first: 'twilio', 'callmebot' or 'ntfy' (JARVIS_CALL_PROVIDER; auto = Twilio when it's
+    set up, else CallMeBot, else ntfy when there's no Telegram account to call but ntfy is set up)."""
     p = env("JARVIS_CALL_PROVIDER", "auto").lower()
-    if p in ("twilio", "callmebot"):
+    if p in ("twilio", "callmebot", "ntfy"):
         return p
-    return "twilio" if twilio_ready() else "callmebot"
+    if twilio_ready():
+        return "twilio"
+    return "ntfy" if ntfy_ready() and not who() else "callmebot"
 
 
 def _twilio_request(path: str, fields: dict | None = None, timeout: float = 30) -> tuple[int, dict]:
@@ -171,6 +178,66 @@ def _twilio_watch(call_sid: str, text: str) -> None:
             return
 
 
+# ---------- ntfy: an urgent alert on the phone (free) ----------
+NTFY_TITLE = "JARVIS is calling"
+NTFY_NOTE = "Sent an urgent alert to your phone (ntfy)"
+NTFY_SETUP = ("To get alerts from me: install the free ntfy app on your phone, subscribe to a private topic name "
+              "(hard to guess, like jarvis- and random letters) and put the same name in .env as JARVIS_NTFY_TOPIC.")
+
+
+def ntfy_topic() -> str:
+    return env("JARVIS_NTFY_TOPIC").strip("/")
+
+
+def ntfy_ready() -> bool:
+    return bool(ntfy_topic())
+
+
+def _backup_ok() -> bool:
+    """ntfy backs up a call that can't get through, unless JARVIS_CALL_PROVIDER names one service."""
+    return ntfy_ready() and env("JARVIS_CALL_PROVIDER", "auto").lower() == "auto"
+
+
+def _hide(secret: str) -> str:
+    return secret[:min(7, len(secret) // 2)] + "****"
+
+
+def _ntfy_post(url: str, text: str, headers: dict, timeout: float = 20) -> tuple[int, str]:
+    """One POST to ntfy: (status, text). Separate so tests can replace it."""
+    req = urllib.request.Request(url, data=text.encode("utf-8"), headers={"User-Agent": "JARVIS", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(20_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(20_000).decode("utf-8", "replace")
+
+
+def _ntfy_alert(text: str) -> str:
+    """Max-priority ntfy message: long vibration bursts and a pop-up on the phone (and, with ntfy's "keep alerting"
+    setting, a sound until it's dismissed)."""
+    topic = ntfy_topic()
+    if not topic:
+        return NTFY_SETUP
+    url = env("JARVIS_NTFY_SERVER", "https://ntfy.sh").rstrip("/") + "/" + urllib.parse.quote(topic, safe="")
+    headers = {"Title": NTFY_TITLE, "Priority": "5", "Tags": "telephone_receiver"}
+    if env("JARVIS_NTFY_TOKEN"):
+        headers["Authorization"] = "Bearer " + env("JARVIS_NTFY_TOKEN")
+    try:
+        status, body = _ntfy_post(url, text, headers)
+    except OSError as e:
+        log.warning("call me: ntfy unreachable (%s)", type(e).__name__)
+        return f"I couldn't reach ntfy ({type(e).__name__})."
+    if status == 200:
+        log.info("call me: ntfy alert sent")
+        return NTFY_NOTE + "."
+    try:
+        reason = str(json.loads(body).get("error") or body)
+    except (ValueError, AttributeError):
+        reason = body
+    log.warning("call me: ntfy said %s: %s", status, reason[:300])
+    return f"The ntfy alert didn't go through (ntfy {status}: {reason.strip()[:160]})."
+
+
 def _get(url: str, timeout: float = 30) -> tuple[int, str]:
     """One HTTP GET: (status, text). Separate so tests can replace it."""
     req = urllib.request.Request(url, headers={"User-Agent": "JARVIS"})
@@ -217,19 +284,25 @@ def _clean(text: str) -> str:
 
 
 def can_call() -> bool:
-    return twilio_ready() or bool(who())
+    return twilio_ready() or bool(who()) or ntfy_ready()
 
 
 def call_now(text: str) -> str:
     """Ring the owner now and read `text`. Returns what happened, in a sentence. Twilio when it's set up (falling
-    back to CallMeBot if Twilio fails and JARVIS_CALL_PROVIDER isn't 'twilio'), else CallMeBot."""
+    back to CallMeBot if Twilio fails), else CallMeBot; an urgent ntfy alert when the call can't get through.
+    JARVIS_CALL_PROVIDER naming one service uses only that one."""
     text = _clean(text)
-    if provider() == "twilio":
+    first = provider()
+    if first == "ntfy":
+        return _ntfy_alert(text)
+    if first == "twilio":
         result = _twilio_call(text)
-        if result.startswith("Calling") or env("JARVIS_CALL_PROVIDER", "auto").lower() == "twilio" or not who():
+        if result.startswith("Calling") or env("JARVIS_CALL_PROVIDER", "auto").lower() == "twilio":
             return result
-        log.info("call me: Twilio failed; trying CallMeBot")
-        return f"{result} Trying a Telegram call instead: {_callmebot_call(text)}"
+        if who():
+            log.info("call me: Twilio failed; trying CallMeBot")
+            return f"{result} Trying a Telegram call instead: {_callmebot_call(text)}"
+        return f"{result} {_ntfy_alert(text)}" if _backup_ok() else result
     return _callmebot_call(text)
 
 
@@ -259,7 +332,11 @@ def _callmebot_call(text: str, _tries: int = BUSY_TRIES) -> str:
     authorized = re.search(r"\bAuth?ori[sz]ation OK\b", plain, re.I)
     if status != 200 or _FAILED.search(plain) or (not authorized and _PROBLEM.search(plain)):
         log.warning("call me: CallMeBot said %s: %s", status, plain[:600])
-        if _BUSY.search(plain) and _tries > 1:
+        busy = bool(_BUSY.search(plain))
+        if busy and _tries == BUSY_TRIES and _backup_ok():  # first try: alert at once instead of waiting
+            if _ntfy_alert(text).startswith(NTFY_NOTE):
+                return f"{BUSY_NOTE}, so I sent you an urgent alert through ntfy instead."
+        if busy and _tries > 1:
             threading.Thread(target=_retry, args=(text, _tries - 1), name="call-me-retry", daemon=True).start()
             minutes = max(1, round((_tries - 1) * BUSY_WAIT / 60))
             return (f"{BUSY_NOTE} (too many calls), so I'll keep trying for about {minutes} minutes and tell you "
@@ -268,7 +345,8 @@ def _callmebot_call(text: str, _tries: int = BUSY_TRIES) -> str:
         reason = (m.group(1) if m else plain[:160]) or str(status)
         hint = (" " + SETUP) if re.search(r"not\s+authori|is not received|not found|unknown user|incorrect",
                                           plain, re.I) else ""
-        return f"The call didn't go through (CallMeBot: {reason.strip()}).{hint}"
+        failed = f"The call didn't go through (CallMeBot: {reason.strip()}).{hint}"
+        return f"{failed} {_ntfy_alert(text)}" if _backup_ok() else failed
     log.info("call me: call placed (%s)", plain[:300])
     return "Calling your phone on Telegram now."
 
@@ -286,7 +364,8 @@ def call_later(text: str, minutes: float) -> str:
         with _lock:
             _timers.pop(cid, None)
         result = call_now(text)
-        if not result.startswith(("Calling", BUSY_NOTE)):  # busy: it keeps trying and reports by itself
+        # busy: it keeps trying and reports by itself; an ntfy alert reached the phone
+        if not result.startswith(("Calling", BUSY_NOTE)) and NTFY_NOTE not in result:
             _tell(f"Scheduled call #{cid} failed: {result}")
 
     t = threading.Timer(minutes * 60, fire)
@@ -323,7 +402,8 @@ def call_me(action: str = "now", message: str = "", in_minutes: float = 0, which
                 _timers.pop(cid)[0].cancel()
         return f"Cancelled {len(gone)} waiting call{'s' if len(gone) != 1 else ''}." if gone else "No call matches."
     if action == "status":
-        if provider() == "twilio" and twilio_ready():
+        first = provider()
+        if first == "twilio" and twilio_ready():
             target = twilio_settings()["to"]
             line = f"Calls go to {target[:-4]}{'*' * 4} as phone calls through Twilio."
             if who():
@@ -331,5 +411,11 @@ def call_me(action: str = "now", message: str = "", in_minutes: float = 0, which
         else:
             target = who()
             line = f"Calls go to {target} on Telegram through CallMeBot." if target else SETUP
+        if first == "ntfy":
+            line = (f"Instead of calls I send urgent alerts to your phone through ntfy (topic "
+                    f"{_hide(ntfy_topic())}).") if ntfy_ready() else NTFY_SETUP
+        elif _backup_ok():
+            line += (f" If a call can't get through, I send an urgent alert through ntfy (topic "
+                     f"{_hide(ntfy_topic())}).")
         return f"{line} {len(_timers)} call(s) waiting."
     return f"Unknown call action '{action}'."
