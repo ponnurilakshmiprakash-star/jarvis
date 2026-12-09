@@ -1,6 +1,7 @@
 """YouTube autopilot reliability: quick retries, catching up after JARVIS was off, failures and the owner's own videos
 not using up the day, no rendering without sources, re-uploading a made video whose upload failed, and the evening /
 next-day notes. Everything runs on a temporary state file and studio folder; nothing is made, uploaded or sent."""
+import asyncio
 import datetime as dt
 import json
 import shutil
@@ -25,13 +26,17 @@ class AutopilotTest(unittest.TestCase):
         (self.tmp / "studio").mkdir()
         self.keys = {"JARVIS_STUDIO_AUTOPILOT": "on", "JARVIS_STUDIO_AUTOPILOT_VISIBILITY": "private",
                      "JARVIS_STUDIO_REPORT": "off", "JARVIS_STUDIO_KEEP_DAYS": "0"}
-        names = ("STATE_FILE", "_key", "studio_dir", "_notify", "_auto_topic", "write_script", "_auto_review",
-                 "_make", "_upload", "_set_thumbnail", "_in_use")
+        names = ("STATE_FILE", "AUTO_LOCK", "_key", "studio_dir", "_notify", "_auto_topic", "write_script",
+                 "_auto_review", "_make", "_upload", "_set_thumbnail", "_watch_visibility", "_in_use", "_take_lock",
+                 "_stay_awake", "AI_VIDEO_CONTENT_ENABLED")
         self.saved = {n: getattr(ys, n) for n in names}
         ys.STATE_FILE = self.tmp / "state.json"
+        ys.AUTO_LOCK = self.tmp / "autopilot.lock"
+        ys.AI_VIDEO_CONTENT_ENABLED = True
         ys._key = lambda name: self.keys.get(name, "")
         ys.studio_dir = lambda: self.tmp / "studio"
         self.told, self.made, self.uploads = [], [], []
+        self.upload_privacies = []
         ys._notify = self.told.append
         ys._auto_topic = lambda: ("How fridges stay cold", "")
         ys._auto_review = lambda data: []
@@ -40,9 +45,12 @@ class AutopilotTest(unittest.TestCase):
         ys.write_script = self.fake_script
         ys._make = self.fake_make
         ys._upload = self.fake_upload
+        ys._watch_visibility = lambda *args: None
         self.upload_error = None
         self.using = True
         ys._in_use = lambda: self.using
+        ys._take_lock = lambda: True
+        ys._stay_awake = lambda on: None
 
     def tearDown(self):
         for n, v in self.saved.items():
@@ -53,7 +61,7 @@ class AutopilotTest(unittest.TestCase):
     def fake_script(self, topic, fmt, angle=""):
         project = self.tmp / "studio" / f"video-{len(list((self.tmp / 'studio').iterdir())) + 1}"
         project.mkdir()
-        data = {"title": topic.title(), "topic": topic, "scenes": [{"narration": "x"}], "outro": "o",
+        data = {"title": topic.title(), "topic": topic, "format": fmt, "scenes": [{"narration": "x"}], "outro": "o",
                 "description": "d", "sources": list(self.sources)}
         (project / "script.json").write_text(json.dumps(data), encoding="utf-8")
         return project, data
@@ -67,6 +75,7 @@ class AutopilotTest(unittest.TestCase):
 
     def fake_upload(self, project, meta, privacy="private"):
         self.uploads.append(project.name)
+        self.upload_privacies.append(privacy)
         if self.upload_error:
             raise ys.StudioError(self.upload_error)
         return f"VID{len(self.uploads)}"
@@ -84,6 +93,88 @@ class AutopilotTest(unittest.TestCase):
         st = ys._state()
         st.setdefault("autopilot", {}).update(log=rows, cleanup_day=TODAY.isoformat())  # today's start-of-day jobs ran
         ys.write_json(ys.STATE_FILE, st)
+
+    def test_default_niche_tracks_the_ai_and_technology_strategy(self):
+        self.assertIn("AI tools", ys.niche())
+        self.assertIn("everyday technology", ys.niche())
+        self.assertIn("business ideas", ys.niche())
+
+    def test_owner_can_enable_autopilot(self):
+        message = ys.autopilot_switch(True)
+        self.assertIn("The YouTube autopilot is on", message)
+        self.assertTrue(ys.autopilot_enabled())
+        self.assertTrue(ys._auto()["enabled"])
+
+    def test_no_ai_content_policy_blocks_creation_upload_and_reenable(self):
+        ys.AI_VIDEO_CONTENT_ENABLED = False
+        self.assertFalse(ys.autopilot_enabled())
+        with self.assertRaisesRegex(ys.StudioError, "no-AI-content preference"):
+            self.saved["write_script"]("a topic")
+        with self.assertRaisesRegex(ys.StudioError, "no-AI-content preference"):
+            self.saved["_upload"](self.tmp, {})
+        with self.assertRaisesRegex(ys.StudioError, "no-AI-content preference"):
+            self.saved["_make"]("a topic", "short", None, "", "")
+        for action in (lambda: ys._tts("words", self.tmp / "voice.mp3"),
+                       lambda: asyncio.run(ys._tts_async("words", self.tmp / "voice.mp3")),
+                       lambda: ys._ai_image("a scene", "short", self.tmp / "scene.jpg"),
+                       lambda: ys._polish({}, []),
+                       lambda: ys._polish_long_package({}, []),
+                       lambda: ys._description({}, [], None, False)):
+            with self.assertRaisesRegex(ys.StudioError, "no-AI-content preference"):
+                action()
+        with self.assertRaisesRegex(ys.StudioError, "no-AI-content preference"):
+            ys.schedule_long("a project", TODAY.isoformat())
+        self.assertIn("no-AI-content preference", ys.make("a topic"))
+        self.assertIn("no-AI-content preference", ys.upload_private("a project"))
+        self.assertIn("no-AI-content preference", ys.auto_run(at(9)))
+        self.assertIn("disabled", ys.autopilot_switch(True).lower())
+        self.assertFalse(ys.autopilot_enabled())
+
+    def test_no_ai_content_policy_cancels_a_pending_long_release(self):
+        ys.AI_VIDEO_CONTENT_ENABLED = False
+        entry = {"slug": "old-long-video", "date": TODAY.isoformat(), "status": "scheduled"}
+        ys._auto_save(long_schedule=[entry])
+        self.assertEqual(ys._pending_long_schedules(at(9)), [])
+        self.assertIn("was not released", ys._scheduled_long_run(entry, at(9)))
+        self.assertEqual(ys._long_schedules()[0]["status"], "cancelled_no_ai_content")
+        self.assertEqual(self.uploads, [])
+
+    def test_autopilot_topic_and_review_use_the_channel_promise(self):
+        prompts = []
+        saved_complete, saved_research = ys._complete, ys.research
+
+        def fake_complete(prompt, **kwargs):
+            prompts.append(prompt)
+            if prompt.startswith("You choose"):
+                return json.dumps({"topic": "How AI routers manage connections",
+                                   "angle": "Explain the everyday trade-off in plain language."})
+            return json.dumps({"ok": True, "problems": []})
+
+        try:
+            ys._complete = fake_complete
+            ys.research = lambda: "Original topics based on research."
+            topic, _ = self.saved["_auto_topic"]()
+            self.assertEqual(topic, "How AI routers manage connections")
+            self.assertIn(ys.CHANNEL_PROMISE, prompts[0])
+
+            data = {"title": "How AI Routers Manage Connections", "scenes": [{"narration": "A sourced claim."}],
+                    "outro": "What do you think?", "description": "Understand your router.",
+                    "sources": [{"title": "Router documentation", "url": "https://example.org/router"}]}
+            self.assertEqual(self.saved["_auto_review"](data), [])
+            self.assertIn(ys.CHANNEL_PROMISE, prompts[1])
+            self.assertIn("Router documentation", prompts[1])
+        finally:
+            ys._complete, ys.research = saved_complete, saved_research
+
+    def ready_long(self):
+        project = self.tmp / "studio" / "long-video"
+        project.mkdir()
+        (project / "script.json").write_text(json.dumps({"format": "long"}), encoding="utf-8")
+        (project / "meta.json").write_text(json.dumps({"format": "long", "title": "A long explainer",
+                                                       "description": "A description", "youtube_id": ""}),
+                                           encoding="utf-8")
+        (project / "video.mp4").write_bytes(b"\0" * 250_000)
+        return project
 
     # ---- when the next video is due
     def test_on_schedule_spacing(self):
@@ -230,6 +321,42 @@ class AutopilotTest(unittest.TestCase):
         s = ys.autopilot_status()
         self.assertIn("first use the laptop", s)
         self.assertIn("30 minutes apart", s)
+
+    def test_scheduled_long_releases_before_shorts_after_first_use(self):
+        self.open_mode()
+        project = self.ready_long()
+        message = ys.schedule_long(project.name, TODAY.isoformat())
+        self.assertIn("Shorts will wait until the long video is released", message)
+        self.assertIsNone(ys.auto_next(at(8, 41)))
+
+        ys._auto_save(opened_day=TODAY.isoformat(), opened_at=at(8, 40).isoformat(timespec="seconds"))
+        self.assertIn("is on YouTube (public)", ys.AUTOPILOT.tick(at(8, 41)))
+        self.assertEqual(self.upload_privacies, ["public"])
+        self.assertEqual(ys.auto_next(at(8, 41)), at(8, 40))
+        self.assertEqual(ys.read_json(project / "meta.json", {})["youtube_id"], "VID1")
+
+    def test_failed_scheduled_long_holds_shorts_and_retries(self):
+        self.open_mode()
+        project = self.ready_long()
+        ys.schedule_long(project.name, TODAY.isoformat())
+        ys._note_open(at(8, 0))
+        self.upload_error = "YouTube said 500"
+        entry, _ = ys._next_scheduled_long(at(8, 0))
+
+        self.assertIn("Shorts are held", ys._scheduled_long_run(entry, at(8, 0)))
+        self.assertIsNone(ys.auto_next(at(8, 5)))
+        _, retry = ys._next_scheduled_long(at(8, 5))
+        self.assertEqual(retry, at(8, 15))
+
+    def test_schedule_long_rejects_non_long_or_unfinished_projects(self):
+        project, _ = self.fake_script("A short", "short")
+        (project / "video.mp4").write_bytes(b"\0" * 250_000)
+        (project / "meta.json").write_text(json.dumps({"format": "short", "title": "A short"}),
+                                           encoding="utf-8")
+        with self.assertRaises(ys.StudioError):
+            ys.schedule_long(project.name, TODAY.isoformat())
+        with self.assertRaises(ys.StudioError):
+            ys.schedule_long(project.name, "not-a-date")
 
     def test_gap_setting_in_the_fixed_times_schedule(self):
         self.keys["JARVIS_STUDIO_AUTOPILOT_GAP"] = "30"

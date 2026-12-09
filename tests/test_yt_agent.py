@@ -68,6 +68,10 @@ class CoachTest(unittest.TestCase):
         self.assertIn("The Statistic", text)
         self.assertNotIn("~/.claude/youtube/voice.md", text)
         self.assertIn("no voice profile yet", text)
+        edit = yt_agent.guide("yt-edit")
+        self.assertIn("# Mode: yt-edit", edit)
+        self.assertNotIn("~/.claude/youtube/voice.md", edit)
+        self.assertIn("no voice profile yet", edit)
         self.assertEqual(yt_agent._skill("/yt-package"), "yt-package")
         self.assertIn("Which mode?", yt_agent.coach("guide", skill="dance"))
         self.assertNotIn("The 21 hook formulas", yt_agent.guide("yt-seo"))
@@ -167,7 +171,9 @@ Shorts."""
 
 class PolishTest(unittest.TestCase):
     def setUp(self):
-        self.saved = {n: getattr(ys, n) for n in ("_complete", "_key", "_voice_profile")}
+        self.saved = {n: getattr(ys, n) for n in ("_complete", "_key", "_voice_profile",
+                                                    "AI_VIDEO_CONTENT_ENABLED")}
+        ys.AI_VIDEO_CONTENT_ENABLED = True
         self.keys = {}
         ys._key = lambda name: self.keys.get(name, "")
         ys._voice_profile = lambda: PROFILE  # not the owner's own file
@@ -295,10 +301,51 @@ class PolishTest(unittest.TestCase):
         self.assertNotIn("Secret", data["title"])
         self.assertNotIn("Literally", data["title"])
 
+    def test_topic_research_prompt_uses_the_channel_promise(self):
+        import tools
+
+        tmp = Path(tempfile.mkdtemp(prefix="jarvis-ytagent-research-"))
+        tmp.mkdir(exist_ok=True)
+        saved = {"trending": ys.trending, "studio_dir": ys.studio_dir, "web_search": tools.web_search,
+                 "read_webpage": tools.read_webpage}
+        try:
+            ys.trending = lambda *args: []
+            ys.studio_dir = lambda: tmp
+            tools.web_search = lambda *args: ""
+            tools.read_webpage = lambda *args: ""
+            self.reply = "1. A practical AI workflow"
+            ys.research("AI tools", "short")
+            self.assertIn(ys.CHANNEL_PROMISE, self.asked[0])
+        finally:
+            for name, value in saved.items():
+                if name in ("web_search", "read_webpage"):
+                    setattr(tools, name, value)
+                else:
+                    setattr(ys, name, value)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_script_is_not_saved_without_web_sources(self):
+        tmp = Path(tempfile.mkdtemp(prefix="jarvis-ytagent-no-sources-"))
+        saved = {n: getattr(ys, n) for n in ("_gather", "studio_dir", "STATE_FILE")}
+        try:
+            ys._gather = lambda topic, reference="": (
+                [{"title": "Owner notes", "url": "", "text": "Personal research notes.", "kind": "owner"}], "")
+            ys.studio_dir = lambda: tmp
+            ys.STATE_FILE = tmp / "state.json"
+            self.keys["JARVIS_STUDIO_HOOK_CHECK"] = "off"
+            self.reply = json.dumps(script())
+            with self.assertRaisesRegex(ys.StudioError, "No readable web sources"):
+                ys.write_script("quantum superposition", "short")
+            self.assertFalse(any(tmp.glob("*/script.json")))
+        finally:
+            for name, value in saved.items():
+                setattr(ys, name, value)
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_write_script_asks_for_options_off_the_formulas(self):
         tmp = Path(tempfile.mkdtemp(prefix="jarvis-ytagent-prompt-"))
         saved = {n: getattr(ys, n) for n in ("_gather", "studio_dir", "STATE_FILE")}
-        prompts = []
+        prompts, systems = [], []
         try:
             ys._gather = lambda topic, reference="": ([dict(NOTES[0], kind="web")], "")
             ys.studio_dir = lambda: tmp
@@ -310,17 +357,25 @@ class PolishTest(unittest.TestCase):
 
             def fake(prompt, system="", **kw):
                 prompts.append(prompt)
+                systems.append(system)
                 return json.dumps(reply)
             ys._complete = fake
             project, data = ys.write_script("quantum superposition", "short")
             self.assertIn("hook_options", prompts[0])
             self.assertIn("The Statistic", prompts[0])
+            self.assertIn("MISTER MYAN", systems[0])
+            self.assertIn("primary documentation", systems[0])
             self.assertNotIn("options", json.loads((project / "script.json").read_text(encoding="utf-8")))
             prompts.clear()
             reply["scenes"] = reply["scenes"] * 3
-            ys.write_script("quantum superposition", "long")
+            long_project, long_data = ys.write_script("quantum superposition", "long")
             self.assertNotIn("hook_options", prompts[0])
             self.assertNotIn("The Statistic", prompts[0])
+            self.assertIn("title_options", prompts[0])
+            self.assertIn("deeper treatment, not a stretched Short", prompts[0])
+            self.assertIn("title_check", long_data)
+            self.assertIn("Long-form title and thumbnail check",
+                          (long_project / "script.md").read_text(encoding="utf-8"))
         finally:
             for n, v in saved.items():
                 setattr(ys, n, v)
@@ -354,6 +409,23 @@ class PolishTest(unittest.TestCase):
             for n, v in saved.items():
                 setattr(ys, n, v)
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_video_descriptions_require_and_link_research_sources(self):
+        data = {"description": "Learn how this works.", "sources": [{"title": "Primary source",
+                "url": "https://example.org/source"}], "tags": [], "format": "short"}
+        description = ys._description(data, [], None, False)
+        self.assertIn("Sources:\n- Primary source: https://example.org/source", description)
+        with self.assertRaises(ys.StudioError):
+            ys._description({**data, "sources": []}, [], None, False)
+
+    def test_long_form_title_linter_selects_a_better_title_thumbnail_pair(self):
+        data = script(title="A Very Long Question About Why Quantum Superposition Works In The First Place",
+                      thumb="Quantum Superposition")
+        check = ys._polish_long_package(
+            data, NOTES, {"titles": ["How Qubits Hold Two States"], "thumbs": ["NOT A COIN"]})
+        self.assertEqual(data["title"], "How Qubits Hold Two States")
+        self.assertGreater(check["score"], check["before"])
+        self.assertEqual(check["changed"], ["title"])
 
 
 if __name__ == "__main__":

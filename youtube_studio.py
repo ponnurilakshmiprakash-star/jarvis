@@ -1,5 +1,4 @@
-"""YouTube studio: turn a topic into a finished, ORIGINAL faceless video on this laptop, for the owner to review and
-upload.
+"""YouTube studio: create sourced explainers and manage MISTER MYAN's YouTube channel.
 
 Why original: YouTube demonetises channels that repurpose other people's videos without significant original
 commentary, or that mass-produce templated uploads (support.google.com/youtube/answer/1311392). So other videos are
@@ -10,27 +9,10 @@ Pipeline (the results go in Documents\\JARVIS Studio\\<slug>\\):
 1. research  YouTube Data API v3 (free key YOUTUBE_API_KEY; one search = 1 of the 100 searches a day) lists the
              most-viewed recent videos in the niche; web_search / read_webpage gather facts. No transcripts are
              downloaded; a transcript or link the owner hands over is used only as research notes.
-2. script    brain.complete writes the script (hook, own angle and analysis, sources); overlap check; rewrite once
-             or twice, else refuse. English Shorts follow the youtube-agent-skill pack (yt_agent.py): the writer
-             adds hook options off its 21 formulas and title / thumbnail options, its hook scorer and title linter
-             keep the best, and a still-weak opening gets one rewrite, kept only if it scores better.
-3. voice     edge-tts narration, with word timings for the captions.
-4. visuals   stock clips and photos from Pixabay (free key PIXABAY_API_KEY; searches cached 24 h as Pixabay asks)
-             or Pexels (PEXELS_API_KEY; Pexels paused new keys in Nov 2026), credited in credits.md, else JARVIS's
-             image maker. Paid AI clips sit behind ClipProvider: off unless JARVIS_STUDIO_PAID_CLIPS=on, under a
-             per-video cost cap.
-5. assembly  FFmpeg: one segment per scene (cover-cropped clip, or a slow zoom on a still), burned-in captions, the
-             hook banner on scene 1, an outro card, the narration; a Pillow thumbnail (1280x720).
-6. output    script.md, sources.md, credits.md, description.txt, video.mp4, thumbnail.png.
-7. upload    when the owner asks: YouTube Data API resumable upload as PRIVATE, with YouTube's altered or
-             synthetic content flag set when AI visuals were used.
-8. autopilot the owner's standing choice (JARVIS_STUDIO_AUTOPILOT=on): up to 3 Shorts a day, each on a fresh
-             evergreen topic, reviewed by an editor pass and checked, then uploaded (public by default) on its own;
-             optional extras at the end of the day (JARVIS_STUDIO_AUTOPILOT_TOPUP).
-9. daily     uploaded videos' files go to the Recycle Bin after JARVIS_STUDIO_KEEP_DAYS (7); a channel report
-             (subscribers, views, best videos, change since yesterday) at JARVIS_STUDIO_REPORT_TIME (21:00).
-
-From a terminal: python youtube_studio.py make "topic" [--long]   (also research, script, status, upload)
+2. script    AI writes a sourced script; overlap and fact checks guard against copied or unsupported claims.
+3. video     synthetic narration, stock or AI visuals, captions and thumbnails assembled with FFmpeg.
+4. upload    explicit requests upload privately; enabled autopilot publishes up to 3 Shorts a day, with no extras.
+5. schedule  explicitly scheduled long videos release after first laptop use and before that day's Shorts.
 """
 from __future__ import annotations
 
@@ -80,6 +62,12 @@ FFMPEG_HINT = ("FFmpeg isn't installed, and the studio needs it to put the video
                "install it (free, about 100 MB). Only if they say yes, use run_powershell with: winget install -e "
                "--id Gyan.FFmpeg --silent --accept-package-agreements --accept-source-agreements --scope user. "
                "Then ask for the video again.")
+AI_VIDEO_CONTENT_ENABLED = True
+NO_AI_CONTENT_MESSAGE = (
+    "JARVIS video creation and publishing are disabled by your no-AI-content preference. The current pipeline uses "
+    "AI-written scripts and synthetic narration, so it cannot make or upload videos. It can still review material you "
+    "provide and report channel statistics; production can resume only through a human-created content workflow."
+)
 
 _lock = threading.Lock()
 _threads: dict[str, threading.Thread] = {}
@@ -117,7 +105,17 @@ def _key(name: str) -> str:
 
 
 def niche() -> str:
-    return _key("JARVIS_STUDIO_NICHE") or "tech and AI explainers"
+    return (_key("JARVIS_STUDIO_NICHE")
+            or ("AI tools and useful workflows, practical AI, clear explainers of everyday technology, "
+                "and the business ideas behind it"))
+
+
+CHANNEL_PROMISE = (
+    "MISTER MYAN turns the technology people use every day into clear, original explainers. Cover useful AI tools "
+    "and workflows, how new technology works, and the practical business ideas behind it. Explain for curious "
+    "non-specialists in plain language, with no hype or investment advice. Shorts deliver one useful idea in about "
+    "a minute; long videos deepen the same promise with context, trade-offs, and practical takeaways."
+)
 
 
 def language() -> str:
@@ -333,6 +331,7 @@ def trending(query: str, days: int = 30, fmt: str = "") -> list[dict]:
 
 
 IDEAS_PROMPT = """You plan videos for a faceless YouTube channel about {niche}, in {language}, making {kind}.
+The channel promise is: {channel_promise}
 Below are the most-viewed recent YouTube videos about "{query}" (they only show what viewers care about right now) and
 this week's web news. Suggest 5 ORIGINAL video ideas with our own angle. For each: a working title (honest, under 70
 characters, NOT a copy or near-copy of any title below), the angle in one sentence (what we add: analysis, a
@@ -374,7 +373,8 @@ def research(topic: str = "", fmt: str = "", days: int = 30) -> str:
                       for v in videos[:15]) or "(none: " + (note or "no results") + ")"
     try:
         ideas = _complete(IDEAS_PROMPT.format(
-            niche=niche(), language=language(), kind="Shorts" if fmt == "short" else "6-8 minute videos",
+            niche=niche(), language=language(), channel_promise=CHANNEL_PROMISE,
+            kind="Shorts" if fmt == "short" else "6-8 minute videos",
             query=query, videos=table, news=(news[:3000] + "\n\n" + "\n\n".join(pages))[:9000],
             today=f"{_dt.date.today():%d %B %Y}"), max_tokens=3000, timeout=90)  # room for reasoning models
         ideas = _whole_ideas(ideas)
@@ -452,12 +452,15 @@ def _gather(topic: str, reference: str = "") -> tuple[list[dict], str]:
 
 
 WRITER = """You are the head writer of a faceless YouTube channel about {niche}, in {language}.
+The channel promise is: {channel_promise}
 You write ORIGINAL scripts: your own angle, analysis and explanation, in your own words. The research notes are only
-for facts. Never copy their sentences or distinctive phrases, never follow their structure, and never retell another
-creator's video. Be accurate: state only facts the notes support or that are widely known, and leave out anything
-you're unsure of. Be honest: no fake urgency, no claims the video can't back up, no medical, legal or personalised
-financial advice. Write for the ear: short sentences, concrete examples, one idea per sentence, no stage directions,
-hashtags or emojis in the narration."""
+for facts. Prefer primary documentation, research, and established reporting over social posts or marketing claims.
+Every factual claim must be supported by the notes or be widely known; leave out anything you're unsure of. Cite the
+relevant supplied source links so JARVIS can include them in the video description. Never copy source sentences or
+distinctive phrases, follow their structure, or retell another creator's video. Be honest: no fake urgency, hype,
+unsupported promises, or medical, legal, or personalised financial advice. Write for curious non-specialists in plain
+language: short sentences, concrete examples, one idea per sentence, no stage directions, hashtags or emojis in the
+narration. Do not force the channel slogan into the narration."""
 
 SPECS = {
     "short": ("a YouTube Short of 35-50 seconds that viewers watch to the end: 100-130 words of narration in total, "
@@ -469,9 +472,12 @@ SPECS = {
               "('Guess how many... ready?'). Speak to the viewer as 'you' with everyday examples, and add YOUR take "
               "(the catch, what most people miss). The last scene gives the payoff in one line that flows back into "
               "the hook, so the Short loops. Every hook and reveal must be true and the video must deliver it."),
-    "long": ("a 6-8 minute video: 900-1150 words of narration in total, in 14-20 scenes of 40-75 words each. Scene 1 "
-             "is a two-sentence hook that states the question the video answers. Then the context, the facts, your "
-             "analysis (trade-offs, who it's for, what to watch next) and a clear conclusion."),
+    "long": ("a 6-8 minute explainer: 900-1150 words of narration in total, in 14-20 scenes of 40-75 words each. "
+             "This is a deeper treatment, not a stretched Short: build 4-6 clear sections from the core question, "
+             "explain the relevant context and how it works, use sourced examples, examine trade-offs or business "
+             "implications where relevant, and end with a practical takeaway and conclusion. Scene 1 is a "
+             "two-sentence hook that states the question the video answers. Keep transitions clear when heard without "
+             "visuals and avoid repeating the same point."),
 }
 
 SCRIPT_PROMPT = """Write {spec}
@@ -485,7 +491,7 @@ Reply with ONLY a JSON object (no code fences) shaped like this:
              "search": "2-4 word stock-footage search of concrete, filmable things, e.g. 'server room lights'",
              "image_prompt": "one sentence describing a striking illustration for this scene, no text or logos"}}],
  "outro": "one short question viewers can answer in a word or two in the comments, e.g. which one they use or what they guessed (under 14 words; no begging for subscribers)",
- "description": "2-3 sentence YouTube description in your own words; the first line says what the viewer gets, in the words they would search for",
+ "description": "2-3 sentence YouTube description in your own words; the first line says what the viewer gets, in the words they would search for; JARVIS appends linked research sources below it",
  "tags": ["5 to 10 tags: the terms, names and spellings people actually search for, nothing unrelated"],
  "sources": [{{"title": "page title", "url": "a URL from the notes that supports a fact you used"}}]}}
 {formulas}
@@ -496,6 +502,10 @@ SHORT_OPTIONS = """
  "hook_options": ["5 other first lines for scene 1, 9 to 14 words each, each off a different hook formula below"],
  "title_options": ["4 other titles, under 60 characters each"],
  "thumbnail_options": ["3 other thumbnail texts of 2 or 3 words"],"""
+
+LONG_OPTIONS = """
+ "title_options": ["4 other accurate, distinct titles, under 70 characters each"],
+ "thumbnail_options": ["3 thumbnail texts of 2 or 3 words that add to the title without repeating it"],"""
 
 REWRITE_PROMPT = """This script copies wording from its research notes, which a YouTube channel must not do. Rewrite
 every sentence that contains one of these copied phrases completely in your own words (keep the facts, change the
@@ -693,6 +703,8 @@ def _polish(data: dict, references: list[dict], options: dict | None = None) -> 
     kept; an opening that is still weak gets one rewrite. A candidate counts only if it adds no number the script and
     notes don't have, the current one wins ties, and a choice that fails the overlap check is undone. Changes data in
     place; returns the scores. Never stops the script."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     try:
         import yt_agent
         hook = yt_agent.score_hook(data["scenes"][0]["narration"])
@@ -733,6 +745,51 @@ def _polish(data: dict, references: list[dict], options: dict | None = None) -> 
                  before["hook"], hook["verdict"], before["title"], pair["score"])
     return {**_package_note(hook, pair), "changed": changed, "before": before, "rewrite": rewrite,
             "options": sum(len(v) for v in options.values())}
+
+
+def _polish_long_package(data: dict, references: list[dict], options: dict | None = None) -> dict:
+    """Use the title/thumbnail linter for long-form packaging without applying Short-specific hook scoring."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
+    try:
+        import yt_agent
+    except Exception as e:
+        log.warning("studio: long-form title check unavailable (%s: %s)", type(e).__name__, e)
+        return {}
+    options = options or {}
+    original = (data["title"], data["thumbnail_text"])
+    best = (yt_agent.lint_title(*original), *original)
+    before = best[0]["score"]
+    known = _numbers(_script_text(data) + " " + " ".join(str(r.get("text", "")) for r in references))
+    try:
+        banned = _banned()
+    except Exception:
+        banned = ([], [])
+
+    def fair(text: str, title: bool = False) -> bool:
+        return bool(text) and _numbers(text) <= known and not _hits(text, banned[0]) \
+            and not (title and _hits(text, banned[1]))
+
+    titles = [t for t in (re.sub(r"[<>]", "", _plain(x, 95)) for x in options.get("titles", []))
+              if fair(t, title=True) and len(t) <= 70]
+    thumbs = [t for t in (_plain(x, 40) for x in options.get("thumbs", []))
+              if fair(t) and 1 <= len(t.split()) <= 4]
+    title_candidates = list(dict.fromkeys([original[0], *titles]))
+    thumb_candidates = list(dict.fromkeys([original[1], *thumbs]))
+    for title in title_candidates:
+        for thumb in thumb_candidates:
+            pair = yt_agent.lint_title(title, thumb)
+            if pair["score"] > best[0]["score"]:
+                best = (pair, title, thumb)
+    data["title"], data["thumbnail_text"] = best[1], best[2]
+    changed = [name for name, old, new in zip(("title", "thumbnail text"), original, best[1:], strict=True)
+               if old != new]
+    if changed and not overlap(_script_text(data), references)["ok"]:
+        data["title"], data["thumbnail_text"] = original
+        best = (yt_agent.lint_title(*original), *original)
+        changed = []
+    return {"score": best[0]["score"], "issues": [kind for kind, _ in best[0]["issues"]],
+            "before": before, "changed": changed, "options": len(titles) + len(thumbs)}
 
 
 def _pick_best(data: dict, hook: dict, pair: dict, hooks: list, titles: list, thumbs: list, known: set[str],
@@ -790,6 +847,8 @@ def _project_dir(title: str) -> Path:
 
 def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = "") -> tuple[Path, dict]:
     """Research the topic and write an original script. Returns (project folder, script data)."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     topic = topic.strip()
     if not topic:
         raise StudioError("What should the video be about?")
@@ -800,13 +859,13 @@ def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = ""
     if not notes_text:
         notes_text = ("(No pages could be read. Search snippets only; stick to widely known facts and avoid "
                       "specific numbers.)\n" + results[:3000])
-    system = WRITER.format(niche=niche(), language=language())
+    system = WRITER.format(niche=niche(), language=language(), channel_promise=CHANNEL_PROMISE)
     profile = _voice_profile()
     if profile:
         system += f"\n\nThe channel's voice profile (write in this voice):\n{profile}"
-    pack = fmt == "short" and language().lower() == "english" and _hook_check_on()
+    pack = language().lower() == "english" and _hook_check_on()
     formulas = ""
-    if pack:
+    if pack and fmt == "short":
         try:
             import yt_agent
             formulas = ("\nHook formulas (scene 1 and every hook option use one; never invent the number, name or "
@@ -814,7 +873,7 @@ def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = ""
         except Exception as e:
             log.warning("studio: hook formulas unavailable (%s)", e)
     prompt = SCRIPT_PROMPT.format(spec=SPECS[fmt], topic=topic, notes=notes_text, formulas=formulas,
-                                  options=SHORT_OPTIONS if pack else "",
+                                  options=(SHORT_OPTIONS if fmt == "short" else LONG_OPTIONS) if pack else "",
                                   angle=f"Angle the owner wants: {angle.strip()}\n" if angle.strip() else "")
     references = notes + [{"title": "search results", "url": "", "text": results}]
     data, check, bad_json = None, None, False
@@ -850,14 +909,19 @@ def write_script(topic: str, fmt: str = "", reference: str = "", angle: str = ""
         if style:
             data["style"] = style
             changed = style["rewritten"]
-    if pack:
+    if pack and fmt == "short":
         data["package"] = _polish(data, references, options)
         changed = changed or bool(data["package"].get("changed"))
+    elif pack:
+        data["title_check"] = _polish_long_package(data, references, options)
+        changed = changed or bool(data["title_check"].get("changed"))
     if changed:
         check = overlap(_script_text(data), references)
     known = {n["url"] for n in notes if n["url"]} | set(re.findall(r"https?://\S+", results))
     data["sources"] = [s for s in data["sources"] if s["url"] in known] or \
         [{"title": n["title"], "url": n["url"]} for n in notes if n["kind"] == "web"]
+    if not data["sources"]:
+        raise StudioError("No readable web sources were found, so I can't make a researched video with linked sources.")
     data.update(format=fmt, topic=topic, angle=angle.strip(), made=_dt.datetime.now().isoformat(timespec="seconds"),
                 overlap={k: check[k] for k in ("shared", "ratio", "grams")})
     project = _project_dir(data["title"])
@@ -890,6 +954,13 @@ def _save_script(project: Path, data: dict, notes: list[dict]) -> None:
                      + (" and one rewrite" if pkg.get("rewrite") else "")
                      + f": {', '.join(pkg['changed'])} (before: hook {pkg['before']['hook']}, title "
                        f"{pkg['before']['title']})." if pkg.get("changed") else ""), ""]
+    title_check = data.get("title_check") or {}
+    if title_check:
+        lines += ["## Long-form title and thumbnail check (youtube-agent-skill)", "",
+                  f"Title + thumbnail text: {title_check['score']}/100"
+                  + (f" (flags: {', '.join(title_check['issues'])})" if title_check["issues"] else "")
+                  + (f"; selected from {title_check['options']} writer options"
+                     if title_check["changed"] else "; kept the writer's first choice"), ""]
     lines += ["## Originality check", "",
               f"Shared 8-word runs with the research notes: {o['shared']} of {o['grams']} "
               f"({o['ratio']:.1%}); limit: fewer than {MAX_SHARED} and under {MAX_RATIO:.0%}. Passed.", ""]
@@ -920,6 +991,8 @@ def script(topic: str, fmt: str = "", reference: str = "", angle: str = "") -> s
 
 # ---------------------------------------------------------------- 3. voice
 async def _tts_async(text: str, path: Path) -> list[tuple[str, float, float]]:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     import edge_tts
     words = []
     rate = _key("JARVIS_STUDIO_RATE") or "+5%"
@@ -934,6 +1007,8 @@ async def _tts_async(text: str, path: Path) -> list[tuple[str, float, float]]:
 
 
 def _tts(text: str, path: Path) -> list[tuple[str, float, float]]:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     last: Exception | None = None
     for attempt in range(3):
         try:
@@ -1072,6 +1147,8 @@ class ClipBudget:
 
 
 def _paid_clip(scene: dict, seconds: float, fmt: str, out: Path, budget: ClipBudget) -> Visual | None:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return None
     if not paid_on():
         return None
     for p in PROVIDERS:
@@ -1228,6 +1305,8 @@ _last_free_image = 0.0
 
 
 def _ai_image(prompt: str, fmt: str, out: Path) -> Visual | None:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     import io
     import imagegen
     from PIL import Image
@@ -1526,6 +1605,8 @@ def _made_today() -> int:
 
 
 def _make(topic: str, fmt: str, project: Path | None, reference: str, angle: str) -> str:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     t_start = time.time()
     ff = ffmpeg()
     if not ff:
@@ -1537,6 +1618,8 @@ def _make(topic: str, fmt: str, project: Path | None, reference: str, angle: str
         data = read_json(project / "script.json", None)
         if not data:
             raise StudioError(f"There's no script in {project}.")
+    if not data.get("sources"):
+        raise StudioError("This project has no research source links; add sources before making its video.")
     slug, fmt = project.name, data.get("format") or _fmt(fmt)
     W, H = SIZES[fmt]
     work = Path(tempfile.gettempdir()) / "jarvis-studio" / slug
@@ -1670,6 +1753,10 @@ def _write_credits(project: Path, data: dict, visuals: list[Visual], music, ai_v
 
 
 def _description(data: dict, visuals: list[Visual], music, ai_visuals: bool) -> str:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
+    if not data.get("sources"):
+        raise StudioError("This video has no research source links; add sources before making its description.")
     parts = [data["description"], ""]
     if subscribe_url():
         parts += [f"Subscribe to {channel()} for more explainers like this: {subscribe_url()}", ""]
@@ -1734,6 +1821,8 @@ def find(which: str = "") -> Path | None:
 
 def make(topic: str = "", fmt: str = "", which: str = "", reference: str = "", angle: str = "",
          wait: bool = False) -> str:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return NO_AI_CONTENT_MESSAGE
     if not ffmpeg():
         return FFMPEG_HINT
     busy = [n for n, t in _threads.items() if n.startswith("make") and t.is_alive()]
@@ -1948,6 +2037,8 @@ def _upload_token() -> str:
 
 def _upload(project: Path, meta: dict, privacy: str = "private") -> str:
     """Resumable upload (PRIVATE unless the autopilot says otherwise). Returns the video id."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
     token = _upload_token()
     video = project / "video.mp4"
     size = video.stat().st_size
@@ -2009,6 +2100,8 @@ def _set_thumbnail(vid: str, project: Path) -> str:
 
 
 def upload_private(which: str = "", wait: bool = False) -> str:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return NO_AI_CONTENT_MESSAGE
     p = find(which)
     if not p:
         return "There's no studio project yet." if not which else f"I couldn't find a project called '{which}'."
@@ -2075,11 +2168,14 @@ OPEN_LATEST = (12, 0)   # ... and if JARVIS runs but nobody has used the laptop 
 OPEN_IDLE = 120         # seconds since the last key or mouse input that still count as using the laptop
 
 PICK_PROMPT = """You choose the next video for a faceless YouTube channel about {niche}, in {language}, making
-YouTube Shorts. Pick ONE topic: an evergreen, factual explainer about technology or AI that people meet every day (how
-something works, why something happens, what a term really means, a common myth checked against the facts).
+YouTube Shorts. The channel promise is: {channel_promise}
+Pick ONE evergreen, factual topic that helps curious viewers use an AI tool or workflow, understand technology in
+everyday life, or learn a well-supported business idea behind AI or technology. Prefer a specific question with clear
+viewer value, supported by today's research and credible sources. RPM figures in social-media niche lists are
+unverified estimates and do not predict Shorts earnings; never promise income or present those figures as facts.
 Rules: no breaking news, rumours, leaks or unreleased products; no prices, deals or investment tips; no medical,
 legal or financial advice; no politics; no claims about real, named people; nothing that needs this week's facts to
-be right. Choose something reliable sources explain well. It must NOT repeat or closely overlap a video already made:
+be right. It must NOT repeat or closely overlap a video already made:
 {done}
 
 Today's research (use an idea only if it fits the rules):
@@ -2087,13 +2183,17 @@ Today's research (use an idea only if it fits the rules):
 
 Reply with ONLY a JSON object: {{"topic": "the topic in under 12 words", "angle": "our own take in one sentence"}}"""
 
-REVIEW_PROMPT = """You are the standards editor of a YouTube channel about {niche}. This Short will be published
+REVIEW_PROMPT = """You are the standards editor of a YouTube channel about {niche}. The channel promise is:
+{channel_promise}
+This Short will be published
 automatically, with nobody else checking it. Check the script and reply with ONLY a JSON object:
 {{"ok": true or false, "problems": ["each serious problem in one short sentence"]}}
-Set ok to false only for serious problems: a claim that is likely false or misleading, a made-up number or quote,
-medical, legal or financial advice, hateful, sexual or dangerous content, a title or hook the video doesn't deliver, a
-title or description that says something is available or happening now when the script describes research, a
-prototype or a plan, or a description that misstates what the video is about. Style preferences are not problems.
+Set ok to false only for serious problems: a claim that is likely false or misleading, a made-up number or quote, an
+unsupported RPM or income promise, medical, legal or financial advice, hateful, sexual or dangerous content, a title
+or hook the video doesn't deliver, a title or description that says something is available or happening now when the
+script describes research, a prototype or a plan, a description that misstates what the video is about, or a key
+factual claim that is unsupported by the listed sources. Also reject an empty or clearly irrelevant source list and a
+topic that does not fit the channel promise. Style preferences are not problems.
 
 Title: {title}
 Narration:
@@ -2104,6 +2204,8 @@ Sources: {sources}"""
 
 def autopilot_enabled() -> bool:
     """On/off as the owner last said ("autopilot on/off"), else JARVIS_STUDIO_AUTOPILOT in .env."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return False
     saved = _state().get("autopilot", {}).get("enabled")
     if saved is not None:
         return bool(saved)
@@ -2184,7 +2286,9 @@ def _in_use() -> bool:
 
 def _note_open(now: _dt.datetime) -> None:
     """For the "open" schedule: remember when the owner first used the laptop today (from OPEN_FROM)."""
-    if not auto_on_open() or now < _at(now, OPEN_FROM):
+    has_due_long = any(e.get("status") != "uploaded" and e.get("date", "") <= now.date().isoformat()
+                       for e in _long_schedules())
+    if not (auto_on_open() or has_due_long) or now < _at(now, OPEN_FROM):
         return
     today = now.date().isoformat()
     if _auto().get("opened_day") == today or not _in_use():
@@ -2208,6 +2312,45 @@ def _auto() -> dict:
     return _state().get("autopilot", {})
 
 
+def _long_schedules() -> list[dict]:
+    schedules = _auto().get("long_schedule", [])
+    return schedules if isinstance(schedules, list) else []
+
+
+def schedule_long(which: str, day: str) -> str:
+    """Queue a finished long video for public release on a day, after first laptop use."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        raise StudioError(NO_AI_CONTENT_MESSAGE)
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
+        raise StudioError("Give the release date as YYYY-MM-DD.")
+    try:
+        scheduled_day = _dt.date.fromisoformat(day)
+    except ValueError:
+        raise StudioError("That release date isn't valid; use YYYY-MM-DD.") from None
+    if scheduled_day < _dt.date.today():
+        raise StudioError("The release date must be today or later.")
+    project = find(which)
+    if not project:
+        raise StudioError(f"I couldn't find the long-video project '{which}'.")
+    script = read_json(project / "script.json", {})
+    meta = read_json(project / "meta.json", {})
+    if script.get("format") != "long" and meta.get("format") != "long":
+        raise StudioError(f"'{project.name}' isn't a long-video project.")
+    if not (project / "video.mp4").is_file() or not meta.get("title"):
+        raise StudioError(f"'{project.name}' isn't finished yet; finish making it before scheduling its release.")
+    if meta.get("youtube_id"):
+        raise StudioError(f"'{project.name}' is already uploaded.")
+    schedules = _long_schedules()
+    existing = next((e for e in schedules if e.get("slug") == project.name and e.get("status") != "uploaded"),
+                    None)
+    if existing:
+        raise StudioError(f"'{project.name}' is already scheduled for {existing.get('date', 'a date')}.")
+    schedules.append({"slug": project.name, "date": day, "status": "scheduled", "attempts": 0})
+    _auto_save(long_schedule=schedules)
+    return (f"Scheduled '{meta['title']}' for public release on {day}, after you first use the laptop that day. "
+            "That day's Shorts will wait until the long video is released.")
+
+
 def _auto_save(**values) -> None:
     with _lock:
         st = _state()
@@ -2218,6 +2361,47 @@ def _auto_save(**values) -> None:
 def _auto_entries(day: str) -> list[dict]:
     """Today's real attempts (dry runs don't count)."""
     return [e for e in _auto().get("log", []) if e.get("day") == day and not e.get("dry")]
+
+
+def _pending_long_schedules(now: _dt.datetime) -> list[dict]:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return []
+    today = now.date().isoformat()
+    return sorted((e for e in _long_schedules()
+                   if e.get("status") != "uploaded" and e.get("date", "") <= today),
+                  key=lambda e: e.get("date", ""))
+
+
+def _next_scheduled_long(now: _dt.datetime) -> tuple[dict, _dt.datetime] | None:
+    pending = _pending_long_schedules(now)
+    if not pending:
+        return None
+    entry = pending[0]
+    due = _day_start(now)
+    if entry.get("attempt_day") == now.date().isoformat():
+        if int(entry.get("attempts", 0)) >= AUTO_EXTRA_TRIES:
+            return entry, now.replace(hour=23, minute=59, second=59, microsecond=0)
+        if entry.get("last_attempt"):
+            try:
+                retry_at = _dt.datetime.fromisoformat(entry["last_attempt"]) + _dt.timedelta(
+                    seconds=AUTO_RETRY_GAP)
+                due = max(due, retry_at)
+            except (TypeError, ValueError):
+                log.warning("invalid retry time for scheduled long video %s", entry.get("slug", ""))
+    return entry, due
+
+
+def _update_long_schedule(entry: dict, **values) -> None:
+    with _lock:
+        st = _state()
+        autopilot = st.setdefault("autopilot", {})
+        schedules = autopilot.setdefault("long_schedule", [])
+        target = next((e for e in schedules if e.get("slug") == entry.get("slug")
+                       and e.get("date") == entry.get("date")), None)
+        if target is None:
+            raise StudioError("The scheduled long video was removed before its upload could finish.")
+        target.update(values)
+        write_json(STATE_FILE, st)
 
 
 def _auto_record(entry: dict) -> None:
@@ -2234,7 +2418,7 @@ def auto_next(now: _dt.datetime | None = None) -> _dt.datetime | None:
     """When the next auto video is due (maybe already), or None: off, or today's are done."""
     now = now or _dt.datetime.now()
     regular, extra = auto_per_day(), auto_topup()
-    if not autopilot_enabled() or regular + extra == 0:
+    if not autopilot_enabled() or regular + extra == 0 or _pending_long_schedules(now):
         return None
     entries = _auto_entries(now.date().isoformat())
     uploaded = sum(1 for e in entries if e.get("ok"))
@@ -2313,7 +2497,7 @@ def _auto_topic() -> tuple[str, str]:
     done = _done_topics()
     feedback = ""
     for _ in range(4):
-        reply = _complete(PICK_PROMPT.format(niche=niche(), language=language(),
+        reply = _complete(PICK_PROMPT.format(niche=niche(), language=language(), channel_promise=CHANNEL_PROMISE,
                                                   done="\n".join(f"- {d}" for d in done[:80]) or "(none yet)",
                                                   ideas=ideas[:5000]) + feedback, max_tokens=1500, timeout=90)
         try:
@@ -2331,7 +2515,7 @@ def _auto_topic() -> tuple[str, str]:
 
 def _auto_review(data: dict) -> list[str]:
     """The editor's pass: [] when the script is fine to publish, else the serious problems."""
-    prompt = REVIEW_PROMPT.format(niche=niche(), title=data["title"],
+    prompt = REVIEW_PROMPT.format(niche=niche(), channel_promise=CHANNEL_PROMISE, title=data["title"],
                                   narration="\n".join(s["narration"] for s in data["scenes"]) + "\n" + data["outro"],
                                   description=data["description"],
                                   sources="; ".join(f"{s['title']} ({s['url']})" for s in data["sources"]) or "none")
@@ -2417,8 +2601,57 @@ def _ready_to_upload(now: _dt.datetime) -> Path | None:
     return None
 
 
+def _scheduled_long_run(entry: dict, now: _dt.datetime) -> str:
+    """Release one explicitly scheduled long video before the day's Shorts."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        _update_long_schedule(entry, status="cancelled_no_ai_content", error=NO_AI_CONTENT_MESSAGE[:300])
+        msg = f"Scheduled long video '{entry.get('slug', 'long video')}' was not released. {NO_AI_CONTENT_MESSAGE}"
+        _notify(msg)
+        return msg
+    attempt_day = now.date().isoformat()
+    attempts = int(entry.get("attempts", 0)) if entry.get("attempt_day") == attempt_day else 0
+    _update_long_schedule(entry, attempt_day=attempt_day, attempts=attempts + 1,
+                          last_attempt=now.isoformat(timespec="seconds"), error="")
+    project = studio_dir() / entry["slug"]
+    try:
+        script = read_json(project / "script.json", {})
+        meta = read_json(project / "meta.json", {})
+        if script.get("format") != "long" and meta.get("format") != "long":
+            raise StudioError(f"'{entry['slug']}' is no longer a long-video project.")
+        if not (project / "video.mp4").is_file() or not meta.get("title"):
+            raise StudioError(f"'{entry['slug']}' is no longer ready to upload.")
+        if meta.get("youtube_id"):
+            raise StudioError(f"'{entry['slug']}' was uploaded outside the JARVIS schedule.")
+        vid = _upload(project, meta, privacy="public")
+        meta.update(youtube_id=vid, uploaded=_dt.datetime.now().isoformat(timespec="seconds"),
+                    visibility="public, scheduled by JARVIS", channel=channel() or meta.get("channel", ""))
+        write_json(project / "meta.json", meta)
+        _update(project.name, status="uploaded", youtube=vid)
+        _update_long_schedule(entry, status="uploaded", id=vid, completed_at=meta["uploaded"], error="")
+        note = _set_thumbnail(vid, project)
+        msg = (f"Scheduled long video '{meta['title']}' is on YouTube (public): "
+               f"https://youtube.com/watch?v={vid}.{note}")
+        threading.Thread(target=_watch_visibility, args=(vid, meta["title"], "public"),
+                         name="youtube-long-visibility-check", daemon=True).start()
+    except StudioError as e:
+        error = str(e)
+        _update_long_schedule(entry, error=error[:300])
+        msg = (f"Scheduled long video '{entry['slug']}' wasn't released: {error}. "
+               "Shorts are held until the long video is released.")
+    except Exception as e:
+        log.exception("studio: scheduled long-video upload failed")
+        error = f"{type(e).__name__}: {e}"
+        _update_long_schedule(entry, error=error[:300])
+        msg = (f"Scheduled long video '{entry['slug']}' wasn't released ({error}). "
+               "Shorts are held until the long video is released.")
+    _notify(msg)
+    return msg
+
+
 def auto_run(now: _dt.datetime | None = None, upload: bool = True) -> str:
     """One auto video now: topic, script, review, make, checks, upload. Returns what happened (also notified)."""
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return NO_AI_CONTENT_MESSAGE
     now = now or _dt.datetime.now()
     entry = {"day": now.date().isoformat(), "at": now.isoformat(timespec="seconds"), "ok": False}
     if not upload:
@@ -2756,6 +2989,22 @@ class Autopilot:
     def tick(self, now: _dt.datetime | None = None) -> str:
         now = now or _dt.datetime.now()
         _note_open(now)
+        scheduled_long = _next_scheduled_long(now)
+        if scheduled_long:
+            entry, due = scheduled_long
+            if now < due:
+                return ""
+            if entry.get("attempt_day") == now.date().isoformat() \
+                    and int(entry.get("attempts", 0)) >= AUTO_EXTRA_TRIES:
+                return ""
+            if any(t.is_alive() for t in _threads.values()) or not _take_lock():
+                return ""
+            _stay_awake(True)
+            try:
+                return _scheduled_long_run(entry, now)
+            finally:
+                _stay_awake(False)
+                AUTO_LOCK.unlink(missing_ok=True)
         due = auto_next(now)
         if due is None or now < due or not ffmpeg():
             return ""
@@ -2775,6 +3024,9 @@ AUTOPILOT = Autopilot()
 
 
 def autopilot_switch(on: bool) -> str:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        _auto_save(enabled=False)
+        return autopilot_status()
     _auto_save(enabled=bool(on))
     return autopilot_status()
 
@@ -2790,9 +3042,18 @@ def _schedule_text() -> str:
 
 
 def autopilot_status() -> str:
+    if not AI_VIDEO_CONTENT_ENABLED:
+        return (f"The YouTube autopilot is disabled by your no-AI-content preference. "
+                f"{NO_AI_CONTENT_MESSAGE}")
     if not autopilot_enabled():
-        return (f"The YouTube autopilot is off. When on, it makes and uploads {auto_per_day()} Shorts a day "
-                f"({auto_visibility()}) {_schedule_text()}.")
+        status = (f"The YouTube autopilot is off. When on, it makes and uploads {auto_per_day()} Shorts a day "
+                  f"({auto_visibility()}) {_schedule_text()}.")
+        for entry in _long_schedules():
+            if entry.get("status") != "uploaded":
+                meta = read_json(studio_dir() / entry.get("slug", "") / "meta.json", {})
+                status += (f" Long video '{meta.get('title') or entry.get('slug', 'long video')}' is scheduled for "
+                           f"{entry.get('date')} at first laptop use.")
+        return status
     today = _dt.date.today().isoformat()
     done = [e for e in _auto_entries(today) if e.get("ok")]
     failed = [e for e in _auto_entries(today) if not e.get("ok") and e.get("error")]
@@ -2808,16 +3069,35 @@ def autopilot_status() -> str:
     if failed:
         parts.append(f"Last problem: {failed[-1]['error'][:200]}")
     now = _dt.datetime.now()
-    if nxt and nxt > now and auto_on_open() and _auto().get("opened_day") != today:
+    long_job = _next_scheduled_long(now)
+    if long_job:
+        entry, due = long_job
+        meta = read_json(studio_dir() / entry.get("slug", "") / "meta.json", {})
+        title = meta.get("title") or entry.get("slug", "long video")
+        parts.append(f"Long video '{title}' is scheduled for {entry.get('date')} and goes public before that day's "
+                     "Shorts.")
+        if entry.get("attempt_day") == today and int(entry.get("attempts", 0)) >= AUTO_EXTRA_TRIES:
+            parts.append("Next: long-video retries resume tomorrow; Shorts are held until release.")
+        elif due > now:
+            parts.append(f"Next: long video at {due:%H:%M}; Shorts follow after release.")
+        else:
+            parts.append("Next: long video first; Shorts follow after release.")
+    elif nxt and nxt > now and auto_on_open() and _auto().get("opened_day") != today:
         parts.append(f"Next: as soon as you use the laptop ({nxt:%H:%M} at the latest).")
     else:
         parts.append(f"Next: {nxt:%H:%M}." if nxt else "Done for today.")
+    future_longs = [e for e in _long_schedules()
+                    if e.get("status") != "uploaded" and e.get("date", "") > today]
+    for entry in sorted(future_longs, key=lambda e: e.get("date", "")):
+        meta = read_json(studio_dir() / entry.get("slug", "") / "meta.json", {})
+        parts.append(f"Long video '{meta.get('title') or entry.get('slug', 'long video')}' is queued for "
+                     f"{entry.get('date')} at first laptop use.")
     return " ".join(parts)
 
 
 # ---------------------------------------------------------------- the tool
 def youtube_studio(action: str = "status", topic: str = "", format: str = "", which: str = "", reference: str = "",
-                   angle: str = "") -> str:
+                   angle: str = "", date: str = "") -> str:
     action = (action or "status").lower()
     try:
         if action == "research":
@@ -2830,6 +3110,8 @@ def youtube_studio(action: str = "status", topic: str = "", format: str = "", wh
             return open_project(which)
         if action == "upload_private":
             return upload_private(which)
+        if action == "schedule_long":
+            return schedule_long(which, date)
         if action == "autopilot":
             return autopilot_status()
         if action in ("autopilot_on", "autopilot_off"):
@@ -2851,11 +3133,12 @@ def _cli(argv: list[str]) -> None:
     except Exception:
         pass
     p = argparse.ArgumentParser(prog="youtube_studio", description="JARVIS YouTube studio")
-    p.add_argument("action", choices=["research", "script", "make", "status", "open", "upload", "autopilot", "stats",
-                                      "cleanup"])
+    p.add_argument("action", choices=["research", "script", "make", "status", "open", "upload", "autopilot",
+                                      "schedule_long", "stats", "cleanup"])
     p.add_argument("topic", nargs="?", default="")
     p.add_argument("--long", action="store_true", help="a 6-8 minute 1920x1080 video instead of a Short")
     p.add_argument("--which", default="", help="an existing project (folder name or words from it)")
+    p.add_argument("--date", default="", help="long-video release date (YYYY-MM-DD), at first laptop use")
     p.add_argument("--reference", default="", help="a transcript or link, used as research notes only")
     p.add_argument("--angle", default="")
     p.add_argument("--no-upload", action="store_true", help="autopilot now: make and check, but don't upload")
@@ -2889,6 +3172,11 @@ def _cli(argv: list[str]) -> None:
                 AUTO_LOCK.unlink(missing_ok=True)
         else:
             print(autopilot_status())
+    elif a.action == "schedule_long":
+        try:
+            print(schedule_long(a.which or a.topic, a.date))
+        except StudioError as e:
+            print(str(e))
     elif a.action == "stats":
         print(channel_report())
     elif a.action == "cleanup":

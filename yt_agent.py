@@ -1,12 +1,10 @@
 """The YouTube agent skill pack inside JARVIS (github.com/Jakeschincariol/youtube-agent-skill, MIT, commit a2feb21).
 
 The pack is eleven modes ("skills": yt-script, yt-package, yt-edit, ...), each an instruction sheet, and six small
-Python tools with no dependencies. It is kept unchanged in youtube-agent-skill/, so a newer version can be copied over
-it. JARVIS uses it two ways:
-- the youtube_coach tool: the brain loads a mode's instructions (guide) and runs the tools: the hook scorer, the
-  title + thumbnail linter, the edit decision list, chapters, the retention reader and the outlier ranking;
-- the studio: every English Short's opening line and title/thumbnail are scored before the video is made, and a weak
-  one gets one rewrite (youtube_studio._polish).
+Python tools with no dependencies. It is kept unchanged in youtube-agent-skill/. JARVIS uses its analysis tools for
+hooks, titles, transcripts, and retention data, as well as its script, packaging, SEO, and comment-writing guides.
+Video creation is available in youtube_studio.py; uploads remain private unless the owner explicitly requests one or
+the autopilot is enabled.
 Nothing here publishes. The tools only read files the owner points at; the only file written is the voice profile.
 """
 from __future__ import annotations
@@ -44,9 +42,8 @@ titles, one per line; thumb = the thumbnail words); deadair.py -> 'edit' (path =
 .json); chapters.py -> 'chapters' (path; count = how many chapters); retention.py -> 'retention' (path = the CSV from
 YouTube Studio; transcript = its transcript, optional; duration = the video's length in seconds); swipe.py -> 'viral'
 (path = the collected JSON; min_multiple); hooks.json -> 'formulas'. A '/yt-...' mention means youtube_coach action
-'guide' with that skill. The owner is listening: say the key result first and keep it short; long blocks (a full
-script, a description, a chapter list) go in the reply text, not read out word for word. Nothing here publishes: the
-owner uploads, or asks the studio (youtube_studio) to."""
+'guide' with that skill. The owner can ask for scripts and packaging advice; nothing here publishes. Uploading still
+requires an explicit YouTube Studio action or the enabled autopilot."""
 
 
 def _skill(name: str) -> str:
@@ -84,8 +81,8 @@ def _channel_note() -> str:
     try:
         import youtube_studio as ys
         name = ys.channel()
-        return (f"a faceless channel{f' ({name})' if name else ''} about {ys.niche()} in {ys.language()}, narrated "
-                "by an AI voice")
+        return (f"a channel{f' ({name})' if name else ''} about {ys.niche()} in {ys.language()}, narrated by an "
+                "AI voice")
     except Exception:
         return "a faceless channel narrated by an AI voice"
 
