@@ -40,6 +40,66 @@ def binary() -> Path | None:
     return next((p for p in candidates if p.exists()), None)
 
 
+OPENROUTER_MODEL = "anthropic/claude-sonnet-5.5"  # for models OmniRoute has but OpenRouter does not
+
+
+def _openrouter_model(model: str) -> str:
+    """OmniRoute ids (dva/...) do not exist on OpenRouter: send it a model it has."""
+    if not model.startswith("dva/"):
+        return model
+    jarvis_model = env("JARVIS_MODEL")
+    return jarvis_model if jarvis_model and not jarvis_model.startswith("dva/") else OPENROUTER_MODEL
+
+
+def _timeout() -> int:
+    try:
+        return max(30, int(env("JCODE_TIMEOUT_SECONDS", "300") or "300"))
+    except ValueError:
+        return 300
+
+
+def _omniroute_has(key: str, url: str, model: str) -> bool:
+    """Is this model listed by the local OmniRoute gateway? (no key or no gateway: no)."""
+    try:
+        import urllib.request
+        req = urllib.request.Request(url.rstrip("/") + "/models", headers={"Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=3) as response:
+            models = json.loads(response.read().decode("utf-8"))
+        return any(model == item.get("id") for item in models.get("data", []))
+    except Exception:
+        return False
+
+
+def _run_once(exe: Path, values: dict, provider: str, model: str, task: str, folder: Path,
+              omni_url: str = "") -> tuple[bool, str]:
+    """One Jcode run through one provider: (worked, its text)."""
+    if provider == "omniroute":
+        prov_env = dict(values, JCODE_OPENAI_COMPAT_API_BASE=omni_url,
+                        JCODE_OPENAI_COMPAT_API_KEY_NAME="OMNIROUTE_API_KEY",
+                        JCODE_OPENAI_COMPAT_LOCAL_ENABLED="1")
+        flag = ["--provider", "openai-compatible"]
+    else:
+        prov_env, flag = values, ["--provider", "openrouter"]
+    cmd = [str(exe), "--no-update", *flag, "--model", model, "--quiet", "run", "--json", task]
+    try:
+        proc = subprocess.run(cmd, cwd=str(folder), env=prov_env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=_timeout(),
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {_timeout()} seconds"
+    log.info("jcode provider=%s model=%s exit=%d cwd=%s", provider, model, proc.returncode, folder)
+    text = proc.stdout.strip()
+    if proc.returncode != 0:
+        return False, (proc.stderr.strip() or text or "No output")[:12000]
+    if not text:
+        return True, "Jcode completed without text output."
+    try:
+        result = json.loads(text)
+        return True, str(result.get("answer") or result.get("output") or text)[:30000]
+    except json.JSONDecodeError:
+        return True, text[:30000]
+
+
 def _run(task: str, model: str, workdir: str = "") -> str:
     exe = binary()
     if exe is None:
@@ -47,60 +107,30 @@ def _run(task: str, model: str, workdir: str = "") -> str:
     folder = Path(workdir).expanduser() if workdir else ROOT
     if not folder.exists():
         return f"Jcode workspace not found: {folder}"
-    key = _env().get("OPENROUTER_API_KEY", "")
-    omni_key = _env().get("OMNIROUTE_API_KEY", "")
+    values = _env()
+    key = values.get("OPENROUTER_API_KEY", "")
+    omniroute = values.get("OMNIROUTE_API_KEY", "")
     omni_url = env("OMNIROUTE_URL", "http://localhost:20128/v1")
-    if omni_key:
-        try:
-            import urllib.request
-            req = urllib.request.Request(
-                omni_url.rstrip("/") + "/models",
-                headers={"Authorization": f"Bearer {omni_key}"},
-            )
-            with urllib.request.urlopen(req, timeout=3) as response:
-                models = json.loads(response.read().decode("utf-8"))
-            if not any(model == item.get("id") for item in models.get("data", [])):
-                omni_key = ""
-        except Exception:
-            omni_key = ""
-    if omni_key:
-        cmd = [
-            str(exe), "--no-update", "--provider", "openai-compatible",
-            "--model", model, "--quiet", "run", "--json", task,
-        ]
-        provider_env = _env()
-        provider_env["JCODE_OPENAI_COMPAT_API_BASE"] = omni_url
-        provider_env["JCODE_OPENAI_COMPAT_API_KEY_NAME"] = "OMNIROUTE_API_KEY"
-        provider_env["JCODE_OPENAI_COMPAT_LOCAL_ENABLED"] = "1"
-    elif key:
-        cmd = [
-            str(exe), "--no-update", "--provider", "openrouter",
-            "--model", model, "--quiet", "run", "--json", task,
-        ]
-        provider_env = _env()
-    else:
+    if omniroute and not _omniroute_has(omniroute, omni_url, model):
+        omniroute = ""
+    tries = []  # the laptop's own gateway first (free), then OpenRouter
+    if omniroute:
+        tries.append(("omniroute", model, omni_url))
+    if key:
+        tries.append(("openrouter", _openrouter_model(model), ""))
+    if not tries:
         return "Jcode needs OPENROUTER_API_KEY or OMNIROUTE_API_KEY."
-    try:
-        proc = subprocess.run(
-            cmd, cwd=str(folder), env=provider_env, capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
-            timeout=int(env("JCODE_TIMEOUT_SECONDS", "300") or "300"),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except subprocess.TimeoutExpired:
-        return f"Jcode timed out after {env('JCODE_TIMEOUT_SECONDS', '300')} seconds."
-    log.info("jcode model=%s exit=%d cwd=%s", model, proc.returncode, folder)
-    text = proc.stdout.strip()
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or text or "No output"
-        return f"Jcode failed (exit {proc.returncode}): {detail[:12000]}"
-    if text:
-        try:
-            data = json.loads(text)
-            return str(data.get("answer") or data.get("output") or text)[:30000]
-        except json.JSONDecodeError:
-            return text[:30000]
-    return "Jcode completed without text output."
+    failure = ""
+    for provider, use_model, url in tries:
+        worked, text = _run_once(exe, values, provider, use_model, task, folder, url)
+        if worked:
+            return text
+        failure = text
+        log.warning("jcode: %s failed (%s)%s", provider, text.splitlines()[0][:160] if text else "",
+                    "; trying OpenRouter" if provider != "openrouter" else "")
+    if "402" in failure:
+        return f"Jcode failed: OpenRouter has no credit for this request. {failure[:1200]}"
+    return f"Jcode failed: {failure}"
 
 
 def jcode(action: str = "run", task: str = "", workdir: str = "", context: str = "") -> str:

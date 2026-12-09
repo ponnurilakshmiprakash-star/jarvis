@@ -20,6 +20,8 @@ DEFAULTS = {
     "speak": True,              # read replies aloud
     "start_with_windows": True, # launch hidden in the tray at login
     "follow_up": True,          # conversation mode: after a spoken reply, listen for the next command (no wake word)
+    "orb_pinned": False,        # keep the small floating orb on the desktop, over other windows
+    "orb_pos": None,            # where the user dropped the floating orb: [x, y] on the screen
 }
 
 _lock = threading.Lock()

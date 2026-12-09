@@ -75,6 +75,7 @@ BG, PANEL, GOLD, DIM, TEXT, STEEL, RED, ALERT = ("#05070d", "#0b0f17", "#ffb627"
 UI_BG, UI_SIDEBAR, UI_CARD = BG, "#090c12", PANEL
 UI_TEXT, UI_MUTED, UI_ACCENT, UI_BORDER = TEXT, "#9a8763", GOLD, "#332712"
 UI_SELECTED = "#15130d"
+UI_ACCENT_DARK = "#934d2d"  # the accent colour while the mouse is over a button
 UI_ORB_BG = BG
 ULTRON_RED = "#ff2a1f"  # the offline persona's colour (persona.py)
 IPC_PORT = int(settings.env("JARVIS_PORT", "47653"))
@@ -240,21 +241,24 @@ class OrbRenderer:
     """Renders the golden orb on a background thread so the window never stutters.
 
     The UI thread sets `target` = (which, state, level) each tick -- "main", "overlay" or None (nothing visible,
-    so nothing is rendered and no CPU is spent) -- and collects finished frames with take().
+    so nothing is rendered and no CPU is spent) -- and collects finished frames with take(). When the floating
+    orb is pinned, both orbs are drawn on each tick (`both`).
     """
 
     def __init__(self, main_size: int, overlay_size: int):
         import hud
         self.orbs = {"main": hud.Orb(main_size), "overlay": hud.Orb(overlay_size, quality=0.7, seed=11)}
         self.target: tuple[str, str, float] | None = None
-        self._frame = None
+        self.both = False  # the floating orb is pinned over the desktop: draw it too while the window is open
+        self._frames: dict = {}
         self._lock = threading.Lock()
         threading.Thread(target=self._loop, name="orb", daemon=True).start()
 
-    def take(self):
+    def take(self) -> dict:
+        """The newest finished frame of each orb, by name ("main", "overlay")."""
         with self._lock:
-            frame, self._frame = self._frame, None
-        return frame
+            frames, self._frames = self._frames, {}
+        return frames
 
     def _loop(self):
         while True:
@@ -265,9 +269,11 @@ class OrbRenderer:
             start = time.time()
             which, state, level = target
             try:
-                img = self.orbs[which].render(state, level, transparent=which == "overlay")
-                with self._lock:
-                    self._frame = (which, img)
+                names = [which, "overlay"] if self.both and which == "main" else [which]
+                for name in names:
+                    img = self.orbs[name].render(state, level, transparent=name == "overlay")
+                    with self._lock:
+                        self._frames[name] = img
             except Exception:
                 log.exception("orb render failed")
                 time.sleep(1)
@@ -460,16 +466,24 @@ class JarvisApp:
     def _build_ui(self):
         root = self.root
         root.title("J.A.R.V.I.S.")
-        root.geometry("1440x900")
+        try:  # 96 dpi is the size the layout was drawn for; a bigger scale makes it taller than the screen
+            root.tk.call("tk", "scaling", min(float(root.winfo_fpixels("1i")), 96.0) / 72.0)
+        except (ValueError, tk.TclError):
+            pass
+        # Fit the screen: 1440x900 does not fit a 1536x864 laptop, and the composer ended up below the
+        # bottom edge.
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w, h = min(1440, sw - 40), min(900, sh - 80)
+        root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
         root.configure(bg=UI_BG)
-        root.minsize(920, 680)
+        root.minsize(min(920, w), min(640, h))
         root.protocol("WM_DELETE_WINDOW", self.hide_window)
         root.bind("<Escape>", lambda e: self.stop_all())
         root.report_callback_exception = lambda *a: log.error("Tk callback error", exc_info=a)
 
         from PIL import Image, ImageTk
         scale = max(1.0, root.winfo_fpixels("1i") / 96)
-        self.orb_size = int(min(360, max(240, 280 * scale)))
+        self.orb_size = int(min(300, max(200, 250 * scale)))
         overlay_size = int(self.orb_size * 0.62)
         blank = Image.new("RGB", (self.orb_size, self.orb_size), (5, 7, 13))
         self.orb_photo = ImageTk.PhotoImage(blank)
@@ -495,7 +509,7 @@ class JarvisApp:
                  font=("Segoe UI", 15, "bold")).pack(side="left")
 
         new_chat = tk.Button(self.sidebar, text="＋  New chat", command=self.new_chat,
-                             bg=UI_ACCENT, fg="#ffffff", activebackground="#934d2d",
+                             bg=UI_ACCENT, fg="#ffffff", activebackground=UI_ACCENT_DARK,
                              activeforeground="#ffffff", relief="flat", bd=0,
                              font=("Segoe UI", 11, "bold"), padx=12, pady=11, cursor="hand2")
         new_chat.pack(fill="x", pady=(0, 28))
@@ -539,13 +553,13 @@ class JarvisApp:
                   activebackground=UI_SIDEBAR, activeforeground=UI_TEXT, relief="flat", bd=0,
                   font=("Segoe UI", 9, "bold"), padx=8, pady=5, cursor="hand2").pack(side="right")
 
+        # Packed, not gridded, and the composer is packed before the log: the input box then stays visible
+        # however short the window is, as the old window did.
         center = tk.Frame(workspace, bg=UI_BG, padx=34, pady=12)
         center.grid(row=1, column=0, sticky="nsew")
-        center.grid_rowconfigure(3, weight=1)
-        center.grid_columnconfigure(0, weight=1)
 
         welcome = tk.Frame(center, bg=UI_BG)
-        welcome.grid(row=0, column=0, sticky="ew", pady=(3, 7))
+        welcome.pack(fill="x", pady=(3, 7))
         self.title_lbl = tk.Label(welcome, text="J . A . R . V . I . S", fg=UI_ACCENT, bg=UI_BG,
                                   font=("Segoe UI", 21, "bold"))
         self.title_lbl.pack()
@@ -553,23 +567,23 @@ class JarvisApp:
                  fg=UI_MUTED, bg=UI_BG, font=("Segoe UI", 10)).pack(pady=(2, 0))
 
         orb_stage = tk.Frame(center, bg=UI_ORB_BG, width=self.orb_size, height=self.orb_size)
-        orb_stage.grid(row=1, column=0, pady=(0, 12))
+        orb_stage.pack(pady=(0, 12))
         orb_stage.grid_propagate(False)
         self.orb_label = tk.Label(orb_stage, image=self.orb_photo, bg=UI_ORB_BG, bd=0, cursor="hand2")
         self.orb_label.pack(fill="both", expand=True)
         self.orb_label.bind("<Button-1>", lambda e: self.talk())
 
         conversation_label = tk.Frame(center, bg=UI_BG)
-        conversation_label.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        conversation_label.pack(fill="x", pady=(0, 6))
         tk.Label(conversation_label, text="Conversation", fg=UI_TEXT, bg=UI_BG,
                  font=("Segoe UI", 11, "bold")).pack(side="left")
         self.log = scrolledtext.ScrolledText(center, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_ACCENT,
                                              relief="flat", font=("Segoe UI", 10), wrap="word", padx=16, pady=12,
-                                             state="disabled", height=7, highlightthickness=1,
+                                             state="disabled", height=5, highlightthickness=1,
                                              highlightbackground=UI_BORDER)
         self.log.vbar.configure(bg=UI_CARD, troughcolor=UI_BG, activebackground=UI_BORDER,
                                 highlightbackground=UI_BG, relief="flat", bd=0)
-        self.log.grid(row=3, column=0, sticky="nsew")
+
         self.log.tag_config("you", foreground=STEEL, font=("Segoe UI", 10, "bold"))
         self.log.tag_config("jarvis", foreground=UI_ACCENT, font=("Segoe UI", 10, "bold"))
         self.log.tag_config("tool", foreground=UI_MUTED, font=("Consolas", 9))
@@ -578,7 +592,6 @@ class JarvisApp:
 
         composer = tk.Frame(center, bg=UI_CARD, padx=12, pady=10, highlightthickness=1,
                             highlightbackground=UI_BORDER)
-        composer.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         composer.grid_columnconfigure(0, weight=1)
         self.entry = tk.Text(composer, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_ACCENT, relief="flat",
                              font=("Segoe UI", 11), wrap="word", height=3, padx=3, pady=3)
@@ -600,12 +613,11 @@ class JarvisApp:
         self._composer_button(buttons, "🎤", self.talk).pack(side="left", padx=3)
         self._composer_button(buttons, "■", self.stop_all).pack(side="left", padx=3)
         send_button = tk.Button(buttons, text="➤", command=self.submit_text, bg=UI_ACCENT, fg="#ffffff",
-                                activebackground="#934d2d", activeforeground="#ffffff", relief="flat", bd=0,
+                                activebackground=UI_ACCENT_DARK, activeforeground="#ffffff", relief="flat", bd=0,
                                 font=("Segoe UI Symbol", 14, "bold"), width=3, height=1, cursor="hand2")
         send_button.pack(side="left", padx=(3, 0))
 
         composer_footer = tk.Frame(center, bg=UI_BG)
-        composer_footer.grid(row=5, column=0, sticky="ew", pady=(8, 0))
         model_row = tk.Frame(composer_footer, bg=UI_BG)
         model_row.pack(side="left")
         tk.Label(model_row, text="MODEL", fg=UI_MUTED, bg=UI_BG,
@@ -629,6 +641,11 @@ class JarvisApp:
         self.hint = tk.Label(composer_footer, text="", fg=UI_MUTED, bg=UI_BG,
                              font=("Segoe UI", 8), anchor="e", justify="right", wraplength=230)
         self.hint.pack(side="right", padx=(10, 0))
+
+        # Bottom rows first, then the log takes whatever height is left: the input box never falls off the window.
+        composer_footer.pack(side="bottom", fill="x", pady=(8, 0))
+        composer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.log.pack(fill="both", expand=True)
 
         self._build_overlay(overlay_size)
 
@@ -687,7 +704,8 @@ class JarvisApp:
                                      else "Preferred · backups on"))
 
     def _build_overlay(self, size: int):
-        """A frameless, see-through golden orb that floats over the desktop while JARVIS works in the tray."""
+        """A frameless, see-through golden orb that floats over the desktop and over other windows. Drag it with
+        the mouse to any place on the screen; a click without a drag opens JARVIS. The place is remembered."""
         ov = tk.Toplevel(self.root, bg="#000000")
         ov.overrideredirect(True)
         ov.attributes("-topmost", True)
@@ -697,12 +715,57 @@ class JarvisApp:
         self.caption = tk.Label(ov, text="", fg=GOLD, bg=PANEL, font=("Segoe UI", 10), wraplength=320,
                                 justify="center", padx=10, pady=6)
         for w in (self.overlay_orb, self.caption):
-            w.bind("<Button-1>", lambda e: self.show_window())
+            w.bind("<ButtonPress-1>", self._overlay_press)
+            w.bind("<B1-Motion>", self._overlay_drag)
+            w.bind("<ButtonRelease-1>", self._overlay_release)
         ov.withdraw()
         self.overlay = ov
         self.overlay_visible = False
         self.overlay_idle_since = 0.0
         self.overlay_size = size
+        self.overlay_pos = self._saved_orb_pos()
+        self._orb_drag = None
+
+    def _saved_orb_pos(self):
+        """Where the user last dropped the floating orb, if that place is still on the screen."""
+        pos = self.cfg.get("orb_pos")
+        try:
+            x, y = int(pos[0]), int(pos[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        if -self.overlay_size < x < sw - 40 and 0 <= y < sh - 40:
+            return x, y
+        return None
+
+    def _overlay_press(self, event):
+        self._orb_drag = (event.x_root, event.y_root, self.overlay.winfo_x(), self.overlay.winfo_y())
+        return "break"
+
+    def _overlay_drag(self, event):
+        """Move the floating orb with the mouse, over any window, but keep it on the screen."""
+        if self._orb_drag is None:
+            return "break"
+        sx, sy, ox, oy = self._orb_drag
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        x = max(0, min(ox + event.x_root - sx, sw - 60))
+        y = max(0, min(oy + event.y_root - sy, sh - 60))
+        self.overlay.geometry(f"+{x}+{y}")
+        return "break"
+
+    def _overlay_release(self, event):
+        if self._orb_drag is None:
+            return "break"
+        sx, sy = self._orb_drag[0], self._orb_drag[1]
+        self._orb_drag = None
+        if abs(event.x_root - sx) + abs(event.y_root - sy) <= 6:  # a click, not a drag: open the window
+            self.show_window()
+            return "break"
+        self.overlay_pos = (self.overlay.winfo_x(), self.overlay.winfo_y())
+        self.cfg["orb_pos"] = list(self.overlay_pos)
+        if not self.smoke:
+            settings.save(self.cfg)
+        return "break"
 
     def set_caption(self, text: str):
         text = " ".join((text or "").split())
@@ -715,6 +778,9 @@ class JarvisApp:
             self._place_overlay()  # keep it anchored above the taskbar as the caption grows
 
     def _place_overlay(self):
+        if getattr(self, "overlay_pos", None):  # where the user dropped it: stay there
+            self.overlay.geometry(f"+{self.overlay_pos[0]}+{self.overlay_pos[1]}")
+            return
         self.overlay.update_idletasks()
         w = max(self.overlay.winfo_reqwidth(), self.overlay_size)
         h = self.overlay.winfo_reqheight()
@@ -728,7 +794,7 @@ class JarvisApp:
         now = time.time()
         if active:
             self.overlay_idle_since = now
-        want = not main_visible and (active or now - self.overlay_idle_since < 4.0)
+        want = self.cfg["orb_pinned"] or (not main_visible and (active or now - self.overlay_idle_since < 4.0))
         if want and not self.overlay_visible:
             self.overlay.deiconify()
             self.overlay.attributes("-topmost", True)  # before placing: re-asserting topmost resets the position
@@ -841,6 +907,7 @@ class JarvisApp:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Wake word", post("toggle_wake_word"), checked=lambda item: self.cfg["wake_word"]),
             pystray.MenuItem("Speak replies", post("toggle_speak"), checked=lambda item: self.cfg["speak"]),
+            pystray.MenuItem("Floating orb", post("toggle_orb"), checked=lambda item: self.cfg["orb_pinned"]),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit JARVIS", post("quit")),
         )
@@ -1028,6 +1095,10 @@ class JarvisApp:
         self.write("", self.routines.list_text(), "tool")
         self.write("", "", "tool")
 
+    def toggle_orb(self):
+        """Pin the floating orb on the desktop (over other windows), or let it come and go with JARVIS."""
+        self.set_option("orb_pinned", not self.cfg["orb_pinned"])
+
     def open_desk(self):
         """The holo desk: a full-screen command centre in its own window (see holodesk.py)."""
         result = self.desk.open()
@@ -1038,7 +1109,8 @@ class JarvisApp:
         if value is None:
             value = self.vars[key].get()
         self.cfg[key] = value
-        self.vars[key].set(value)
+        if key in self.vars:
+            self.vars[key].set(value)
         if not self.smoke:
             settings.save(self.cfg)
         if key == "wake_word":
@@ -1053,6 +1125,10 @@ class JarvisApp:
                 set_autostart(value)
             except OSError as e:
                 self.write("", f"Couldn't change startup setting: {e}", "err")
+        elif key == "orb_pinned":
+            self._update_overlay(self.shown_state)
+            self.write("", "  Floating orb pinned on the desktop: drag it where you like." if value
+                       else "  Floating orb unpinned.", "tool")
         if self.tray is not None:
             self.tray.update_menu()
 
@@ -1240,6 +1316,7 @@ class JarvisApp:
         self.status_lbl.config(text=f"{text}   ·   {modes}" if modes else text,
                                fg=UI_ACCENT if shown != "idle" or modes else UI_MUTED)
         self._update_overlay(shown)
+        self.renderer.both = self.cfg["orb_pinned"]
         level = self.ears.level
         if self.root.winfo_viewable():
             self.renderer.target = ("main", shown, level)
@@ -1568,6 +1645,8 @@ class JarvisApp:
             self.set_option("wake_word", not self.cfg["wake_word"])
         elif kind == "toggle_speak":
             self.set_option("speak", not self.cfg["speak"])
+        elif kind == "toggle_orb":
+            self.toggle_orb()
         elif kind == "desk":
             self.open_desk()
         elif kind == "desk_toggle":
@@ -1719,9 +1798,7 @@ class JarvisApp:
     # ------------------------------------------------------------------ HUD
     def animate(self):
         """Show the newest frame the orb renderer finished (it draws on its own thread)."""
-        frame = self.renderer.take()
-        if frame:
-            which, img = frame
+        for which, img in self.renderer.take().items():
             try:
                 (self.orb_photo if which == "main" else self.overlay_photo).paste(img)
             except Exception:
@@ -1776,6 +1853,16 @@ def logging_shutdown():
     logging.shutdown()
 
 
+def _dpi_aware():
+    """Draw in real pixels. At 125% Windows scaling a Tk window is drawn 1.25x too big and the input box falls
+    off the bottom edge of the screen."""
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # system DPI aware (Windows 8.1+)
+    except Exception:
+        log.info("couldn't set DPI awareness")
+
+
 def main():
     parser = argparse.ArgumentParser(description="J.A.R.V.I.S. desktop assistant")
     parser.add_argument("--background", action="store_true", help="start hidden in the system tray")
@@ -1819,6 +1906,7 @@ def main():
     threading.excepthook = lambda a: log.critical("unhandled thread error in %s", a.thread,
                                                   exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     log.info("JARVIS starting (background=%s, permissions=%s)", args.background, safety.MODE)
+    _dpi_aware()
     root = tk.Tk()
     try:
         root.iconphoto(True, tk.PhotoImage(data=_icon_png()))

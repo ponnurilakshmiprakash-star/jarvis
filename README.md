@@ -28,7 +28,10 @@ and it keeps working (more simply) when the internet is down.
 | Say **"stop"** / press **Esc** / ■ | Stops speaking and cancels the current task. |
 
 When the window is hidden, a small golden orb floats above the taskbar while JARVIS listens, thinks and answers.
-Click it to open the full window. Closing the window only hides it to the tray (right-click the tray icon to quit).
+Click it to open the full window. Drag it with the mouse to any place on the screen, over other windows: it stays
+where you drop it, also the next time it appears. To keep it on the desktop all the time, turn on **Floating orb**
+in the tray menu (turn it off there too). Closing the window only hides it to the tray (right-click the tray icon to
+quit).
 
 ## Holo desk: the full-screen command centre
 Say **"open the holo desk"** (or "Jarvis, holo desk", "show me the command centre"), press **Ctrl+Alt+H**, click
