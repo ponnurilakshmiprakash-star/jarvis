@@ -1,4 +1,4 @@
-"""YouTube studio: create sourced explainers and manage MISTER MYAN's YouTube channel.
+"""YouTube studio: create sourced explainers and manage a YouTube channel.
 
 Why original: YouTube demonetises channels that repurpose other people's videos without significant original
 commentary, or that mass-produce templated uploads (support.google.com/youtube/answer/1311392). So other videos are
@@ -110,8 +110,13 @@ def niche() -> str:
                 "and the business ideas behind it"))
 
 
+def channel_name() -> str:
+    """The channel's name for the script writer: JARVIS_STUDIO_CHANNEL_NAME, else a neutral name."""
+    return _key("JARVIS_STUDIO_CHANNEL_NAME") or "This channel"
+
+
 CHANNEL_PROMISE = (
-    "MISTER MYAN turns the technology people use every day into clear, original explainers. Cover useful AI tools "
+    channel_name() + " turns the technology people use every day into clear, original explainers. Cover useful AI tools "
     "and workflows, how new technology works, and the practical business ideas behind it. Explain for curious "
     "non-specialists in plain language, with no hype or investment advice. Shorts deliver one useful idea in about "
     "a minute; long videos deepen the same promise with context, trade-offs, and practical takeaways."

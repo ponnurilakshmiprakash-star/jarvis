@@ -363,7 +363,7 @@ class PolishTest(unittest.TestCase):
             project, data = ys.write_script("quantum superposition", "short")
             self.assertIn("hook_options", prompts[0])
             self.assertIn("The Statistic", prompts[0])
-            self.assertIn("MISTER MYAN", systems[0])
+            self.assertIn(ys.CHANNEL_PROMISE, systems[0])
             self.assertIn("primary documentation", systems[0])
             self.assertNotIn("options", json.loads((project / "script.json").read_text(encoding="utf-8")))
             prompts.clear()

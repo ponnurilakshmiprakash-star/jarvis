@@ -101,6 +101,14 @@ same repository as JARVIS's privacy page (the `site` folder), at
 `https://<you>.github.io/<repo>/sites/<name>/`; "take the tiffin website down" removes it. Nothing is published
 unless you say so.
 
+## YouTube studio
+"Make a Short about how a phone charges", "video ideas for my channel", "upload it": JARVIS researches the niche,
+writes a sourced script, narrates it and builds the video and the thumbnail with FFmpeg. Uploads stay **private**
+until you ask for a public one. The autopilot publishes up to 3 Shorts a day, after your first use of the laptop,
+and a long video you schedule releases first. The channel name, niche, language and format are in `.env`
+(`JARVIS_STUDIO_CHANNEL_NAME`, `JARVIS_STUDIO_NICHE`, `JARVIS_STUDIO_LANGUAGE`, `JARVIS_STUDIO_FORMAT`); stock
+clips need `PIXABAY_API_KEY`, trend research needs `YOUTUBE_API_KEY`.
+
 ## JARVIS calls your phone
 "Call me in 20 minutes to remind me to leave", "call me now", "tell me when Reliance crosses 1500 and call me". Your
 phone rings and a voice reads the message. Two ways:
@@ -657,6 +665,8 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `answering.py` — answering messages and calls for you, and calls JARVIS talks on
 - `analysis.py` — data analysis and charts · `background.py` — background research jobs
 - `cloud.py` + `cloud/Code.gs` — JARVIS Cloud (the laptop side and the Google Apps Script)
+- `youtube_studio.py` — YouTube studio: research, script, video, upload and long-video schedules
+- `yt_agent.py` + `youtube-agent-skill\` — the YouTube skill pack: hooks, titles, SEO, retention checks
 - `voice.py` — microphone, offline wake word, speech recognition, neural voice
 - `routines.py` — reminders and recurring tasks · `monitor.py` — proactive alerts · `memory.py` — long-term memory
 - `memory_keeper.py` — learns facts and day summaries from the conversation archive
@@ -666,5 +676,6 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `empathy.py` — emotional intelligence: mood from your words, mood trend, check-ins after events, helpline
 - `persona.py` — Ultron, the offline persona (voice in `voice_fx.py`, red orb in `hud.py`)
 - `code_runner.py` — run_python: exact answers from a safe, calculation-only Python run
+- `jcode_agent.py` — the Jcode coding-agent bridge (OmniRoute first, then OpenRouter)
 - `safety.py` — permission policy · `settings.py` — paths, settings, logging
 - `data/` — your memory, routines, recent chat, settings, backups and `jarvis.log` (look here if something misbehaves)
