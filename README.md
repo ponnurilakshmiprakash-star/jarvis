@@ -102,7 +102,8 @@ unless you say so.
 "Call me in 20 minutes to remind me to leave", "call me now", "tell me when Reliance crosses 1500 and call me". Your
 phone rings and a voice reads the message. Two ways:
 
-- **Twilio** (a real phone call to your number): sign up at twilio.com (free trial credit, then paid per minute
+- **Twilio** (a real phone call to your number, in the voice set by `TWILIO_VOICE`): sign up at twilio.com (free
+  trial credit, then paid per minute
   plus a monthly number), get a Twilio number, verify your own number (a trial account can only call verified
   numbers) and allow calls to your country (Voice > Settings > Geo permissions). Put `TWILIO_ACCOUNT_SID`,
   `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `JARVIS_CALL_PHONE` (yours, with country code) in `.env`. Trial
@@ -122,114 +123,6 @@ phone rings and a voice reads the message. Two ways:
 JARVIS tries Twilio first when it's set up, then CallMeBot, then ntfy (`JARVIS_CALL_PROVIDER=twilio`, `callmebot`
 or `ntfy` to use only one). For a fixed time or every day, make it a routine: "every weekday at 6:30 call me to
 wake up".
-
-## YouTube studio: original faceless videos
-"Give me video ideas for my channel", "write a Short script about how noise-cancelling headphones work", "make a
-Short about it", "make a long video about AI chips in phones", "how's the video coming?", "play the new video",
-**"upload it"**. JARVIS researches the topic, writes its own script, narrates it with a neural voice, adds stock
-footage, burned-in captions, a hook banner, an outro card and a thumbnail, and saves it all for you to review in
-Documents\JARVIS Studio\<title>\: video.mp4, thumbnail.png, script.md, sources.md, credits.md and description.txt
-(sources and credits, ready to paste into YouTube). A Short (1080x1920, about 45 s, the default) takes 2-5 minutes; a
-6-8 minute 1920x1080 video takes longer. From a terminal: `.venv\Scripts\python youtube_studio.py make "topic"
-[--long]` (also `research`, `script`, `status`, `upload`).
-
-**Why it never re-uses other people's videos.** YouTube demonetises channels that repurpose others' content without
-significant original commentary, and channels of mass-produced, templated uploads (YouTube channel monetisation
-policies, support.google.com/youtube/answer/1311392). So other videos are research only: their titles and view counts
-show what's trending, and the facts come from web pages listed in sources.md. A transcript or link you hand over is
-used as notes, never as the script, and no transcripts are downloaded. Every script goes through an overlap check
-(shared 8-word runs with the research), is rewritten if it copies wording, and is refused if it still does. At most 3
-videos a day (`JARVIS_STUDIO_DAILY_LIMIT`). Watch each video before uploading: your judgement is what makes the
-channel yours.
-
-**Free keys** in .env (JARVIS picks them up without a restart):
-- `PIXABAY_API_KEY` for stock clips and photos: make a free account at https://pixabay.com, then open
-  https://pixabay.com/api/docs/ while logged in: your key is shown under "Parameters". Footage is free to use under
-  the Pixabay Content License; as Pixabay asks, searches are cached for 24 hours (data\pixabay_cache.json) and
-  credits.md and the description name the creators. Pexels paused new API keys in November 2026; a `PEXELS_API_KEY`
-  you already have still works as a second source. With neither key, scenes use AI-generated pictures
-  (Pollinations; they carry a small watermark unless `POLLINATIONS_API_KEY` is set, and without that key the free
-  service allows one picture about every 30 seconds, so a Short takes 5-7 minutes).
-- `YOUTUBE_API_KEY` for trend research: in the JARVIS Google Cloud project enable **YouTube Data API v3**
-  (https://console.cloud.google.com/apis/library/youtube.googleapis.com), then APIs & Services > Credentials > Create
-  credentials > API key, restricted to that API. Google's free daily allowance is 100 searches and 100 uploads
-  (each counts once), plus 10,000 units for everything else (a thumbnail is 50); "studio status" shows today's use.
-  Without the key, ideas come from this week's web news.
-
-**Uploading** happens only when you ask, and always as a **private** video; YouTube's altered or synthetic content
-flag is set whenever AI-generated visuals were used, and the description says the narration is an AI voice. The first
-upload opens Google's sign-in: choose the channel's account and allow "Manage your YouTube videos" (it uses the same
-Desktop-app client as Gmail, so enable YouTube Data API v3 in that project first; the sign-in is kept encrypted in
-data\youtube_token.json). To upload to a different channel, delete that file: the next upload asks for an account
-again (your Gmail/Calendar sign-in is separate). You publish it yourself in YouTube Studio. Two Google limits: Google
-may keep uploads from an API project it hasn't audited locked private (if you can't make one public, upload video.mp4
-by hand in YouTube Studio), and custom thumbnails need a phone-verified channel (youtube.com/verify).
-Set `JARVIS_STUDIO_CHANNEL` to the channel's @handle and each video ends on a "Subscribe for more" card with it,
-and each description gets a link that opens YouTube's subscribe prompt (YouTube doesn't make links clickable in
-Shorts descriptions, so the @handle is written out too).
-
-**Autopilot** (`JARVIS_STUDIO_AUTOPILOT=on`): while JARVIS runs, it makes and uploads up to
-`JARVIS_STUDIO_AUTOPILOT_PER_DAY` Shorts a day (default 3, never more than `JARVIS_STUDIO_DAILY_LIMIT`), the first
-at or after each time in `JARVIS_STUDIO_AUTOPILOT_TIMES` (default 09:00,14:00,19:00) and at least
-`JARVIS_STUDIO_AUTOPILOT_GAP` minutes apart (default 60), as
-`JARVIS_STUDIO_AUTOPILOT_VISIBILITY` (public, unlisted or private; default public). For each one it picks a fresh
-evergreen topic (no news, prices, advice or politics, nothing the channel already covered), writes the script (with
-the originality check), has an editor pass check it for false or misleading claims (if it finds any, the script
-is written once more and checked again), makes the video, checks its length and sources, then uploads it and
-tells you (also on Telegram). Anything that fails a check is kept, not
-uploaded. A failed try is tried again 15 minutes later (up to 6 failed tries a day); a script without sources
-isn't made into a video; a video whose upload failed is uploaded on the next try instead of making another; after
-a time JARVIS missed (laptop off or asleep) it catches up 20 minutes apart; and Windows is kept awake while a
-video is being made. If the day's videos aren't all up by 20:00 JARVIS tells you, and the next day it says if
-the day before fell short. Videos you make yourself don't count against the autopilot's. "Turn off the YouTube autopilot" stops it; "turn the autopilot back on" restarts it (only you can). From a
-terminal: `.venv\Scripts\python youtube_studio.py autopilot [status|on|off|now]` (`now --no-upload` is a test run).
-Without your review, mistakes can go out: watch the channel now and then, and remember that YouTube can demonetise
-channels whose uploads look mass-produced. It only works while the laptop is awake with JARVIS running: on battery
-Windows may put it to sleep after a few minutes, and closing the lid usually does, so keep it plugged in and open
-around the upload times (a missed time is made up later the same day). During autopilot runs only cloud AI models
-write and review, never the small local one. Each Short is 20-45 MB in the studio folder.
-
-**Start when you open the laptop** (`JARVIS_STUDIO_AUTOPILOT_TIMES=open`): instead of fixed times, the day's
-Shorts start the first time you use the laptop that day (unlocked, with a key press or mouse move; from 05:00, so a
-late night doesn't count), one after another `JARVIS_STUDIO_AUTOPILOT_GAP` minutes apart (for example 30). If
-JARVIS is running but nobody has used the laptop by 12:00, they start then anyway. Keep the laptop on for about
-an hour and a half after you open it so all of them go up.
-
-**The YouTube agent skill pack** ([github.com/Jakeschincariol/youtube-agent-skill](https://github.com/Jakeschincariol/youtube-agent-skill),
-MIT, kept unchanged in `youtube-agent-skill\`; `yt_agent.py` connects it). Every English Short, the autopilot's
-included, is written the way its yt-script, yt-package and yt-seo modes say: the writer adds five hook options off
-the pack's 21 hook formulas, four other titles and three other thumbnail texts; the pack's hook scorer and title +
-thumbnail linter keep the best (no number the script and notes don't have, and the overlap check still applies);
-an opening that still scores weak gets one rewrite; the description's first line says what the viewer gets in the
-words they'd search, and tags are the terms people type. `script.md` shows the scores.
-`JARVIS_STUDIO_HOOK_CHECK=off` turns this off. The scores are a heuristic: a low one is a reason to look again, a
-high one isn't a promise. You can also ask for the pack's eleven modes by voice or Telegram ("score these hooks",
-"lint this title", "audit my channel", "chapters from this transcript", "where do people stop watching" with a
-retention CSV from YouTube Studio, "plan my week", "reply to these comments"): the `youtube_coach` tool loads the
-mode and runs its tools. They write and check only; they never publish. A voice profile ("write my voice profile")
-is saved in `data\youtube_voice.md` and used by every mode and by the script writer.
-
-**End-of-day extras** (`JARVIS_STUDIO_AUTOPILOT_TOPUP`, 0-3, default 0): from
-`JARVIS_STUDIO_AUTOPILOT_TOPUP_AT` (default 21:00) the autopilot uses room the day left: up to that many more
-Shorts on top of the regular ones and the daily limit, 30 minutes apart, each published as soon as it's made and
-checked like the others. More uploads a day mean more risk of looking mass-produced; 0 turns it off.
-
-**Old video files**: `video.mp4` of a video uploaded more than `JARVIS_STUDIO_KEEP_DAYS` days ago (default 7; 0
-keeps them) goes to the Recycle Bin once a day. YouTube keeps the video, and the script, thumbnail, sources and
-credits stay in the folder.
-
-**Channel report**: every evening at `JARVIS_STUDIO_REPORT_TIME` (default 21:00; `JARVIS_STUDIO_REPORT=off`
-stops it) JARVIS sends the channel's subscribers, views and most-watched videos, with the change since the
-last report, to you and to Telegram. Ask "how many subscribers do we have?" for the numbers any time, or run
-`.venv\Scripts\python youtube_studio.py stats`. It needs `JARVIS_STUDIO_CHANNEL` (the @handle) and
-`YOUTUBE_API_KEY`, uses 3 of the 10,000 daily quota units, and sees public numbers only: past 1,000
-subscribers YouTube rounds the count, and watch time or retention would need YouTube Analytics (a broader
-Google sign-in).
-
-**Paid AI video clips** are off. `ClipProvider` in youtube_studio.py is where one plugs in (median prices per clip on
-arena.ai, Nov 2026: Hailuo 2.3 ~$0.34, Seedance 1.5 Pro ~$0.42, Wan 2.6 ~$0.45, Grok Imagine Video ~$0.56); none is
-built in yet, and even with `JARVIS_STUDIO_PAID_CLIPS=on` the spend stops at `JARVIS_STUDIO_CLIP_CAP` dollars per
-video. The studio needs FFmpeg (`winget install -e --id Gyan.FFmpeg`); JARVIS asks before installing it.
 
 ## What it can do
 | Area | Examples |
@@ -264,7 +157,7 @@ video. The studio needs FFmpeg (`winget install -e --id Gyan.FFmpeg`); JARVIS as
 | New skills | "learn to tell me where the ISS is", "make a skill that converts my clipboard to uppercase": the AI writes it, JARVIS checks it for anything dangerous and tells you what it does and touches, and adds it **only after you say yes**. Skills live in `skills\`, run in a separate process with a time limit; "what skills have you learnt?", "remove the ISS skill" |
 | Find files by what's inside | "find the PDF about normalisation", "where's my bonafide certificate?", "the notes that mention photosynthesis": searches inside PDFs, Word, PowerPoint, Excel, text and code files and photos of pages in Desktop, Documents, Downloads and Pictures (a local index, built slowly in the background) |
 | Scan with the webcam | hold a page up and say "scan this" (or "scan this as physics record"): a straightened, clean PDF in Documents\JARVIS Scans; "add another page" for the next one |
-| Rewrite selected text | select text in any app and say "fix the grammar", "make this formal", "shorter", "translate this to Tamil": it's replaced in place (Ctrl+Z undoes it). "Reply politely to this" puts a draft reply on the clipboard |
+| Rewrite selected text | select text in any app and say "fix the grammar", "make this formal", "shorter", "humanize this", "translate this to Tamil": it's replaced in place (Ctrl+Z undoes it). Humanizing keeps the facts and your tone. "Reply politely to this" puts a draft reply on the clipboard |
 | Tidy Downloads | "tidy my downloads" (loose files into Documents, Images, Installers...; "undo the tidy"), "find duplicate downloads" / "remove the duplicates", "clear old installers": removals go to the Recycle Bin |
 | Expenses | "spent 200 on lunch", "where did my money go this month?", "how much on food this week?", "set a food budget of 4000", "check my email for payments" (bank/UPI alerts, only when asked) |
 | Intruder alert | "turn on intruder alert": if someone uses the laptop while it's locked and doesn't unlock it within 40 s, a webcam photo goes to your phone |
@@ -304,11 +197,12 @@ answering for me".
   or favours and never shares personal details; it says it'll get back to them. If someone asks whether it's a bot,
   it says honestly that it's an automatic reply. It doesn't type while you're using the laptop, and stops after 5
   replies an hour to one person so you can take over. Each reply is sent to your phone (Telegram).
-- **Calls** (phone calls through Phone Link, and WhatsApp calls): JARVIS lets it ring about 6 seconds (so you
-  can still answer yourself; `JARVIS_CALL_ANSWER_AFTER`), picks up, listens to the caller's first
-  words to tell their language (`JARVIS_CALL_LANGUAGES=telugu,english`), says "Hello, this is JARVIS, an assistant
-  answering this phone" in that language, answers simple questions, takes a message, says goodbye and hangs up,
-  then sends you a summary. It always says it's an assistant and never pretends to be you. While it's on a call
+- **Calls** (phone calls through Phone Link, and WhatsApp calls): **English only**, in any English accent. If a
+  caller speaks another language, JARVIS says in English that it can only continue in English. It lets a call
+  ring about 5 seconds (so you can still answer yourself; `JARVIS_CALL_ANSWER_AFTER`), picks up in the voice
+  set by `JARVIS_CALL_VOICE`, says "Hello, this is JARVIS, an assistant answering this phone", answers simple
+  questions, takes a message, says goodbye and hangs up, then sends you a summary. It always says it's an
+  assistant and never pretends to be you. While it's on a call
   its own ears and room voice are paused; "hang up" ends the call. It never answers **video** calls (that could
   turn the camera on): it tells you instead. Ordinary phone calls only ring on the laptop when Phone Link is set
   up for calls (Phone Link > Calls, which pairs the phone over Bluetooth); WhatsApp calls ring in WhatsApp Desktop.
@@ -756,8 +650,6 @@ imports, runs ruff, and starts JARVIS in a silent self-test mode beside the runn
 - `callme.py` — JARVIS calls your phone (Twilio phone call, Telegram via CallMeBot, or an ntfy alert)
 - `phone.py` — controls your Android phone (Wireless debugging + mobile-mcp), its phone agent and quick controls
 - `phone_app.py` + `phone_app.html` — JARVIS on your phone (the home-screen app and its server)
-- `youtube_studio.py` — YouTube studio: research, original scripts, narration, stock footage, captions, thumbnail, private upload
-- `yt_agent.py` + `youtube-agent-skill\` — the YouTube agent skill pack (hook scorer, title linter, coaching modes)
 - `answering.py` — answering messages and calls for you, and calls JARVIS talks on
 - `analysis.py` — data analysis and charts · `background.py` — background research jobs
 - `cloud.py` + `cloud/Code.gs` — JARVIS Cloud (the laptop side and the Google Apps Script)
