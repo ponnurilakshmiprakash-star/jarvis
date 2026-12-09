@@ -75,8 +75,27 @@ def who() -> str:
 
 # ---------- Twilio: a real phone call ----------
 TWILIO_API = "https://api.twilio.com/2010-04-01"
-TWILIO_VOICE = env("JARVIS_CALL_VOICE", "Polly.Brian")         # a British male voice; any Twilio <Say> voice works
-TWILIO_VOICE_LANG = env("JARVIS_CALL_VOICE_LANG", "en-GB")
+# A Twilio <Say> voice name (Polly.Brian, Alice...). JARVIS_CALL_VOICE is a different setting: the edge-tts voice
+# answering.py speaks with on WhatsApp and Phone Link calls. A JARVIS_CALL_VOICE from before the split that holds a
+# Twilio voice name is still used for calls, so an existing .env keeps working.
+_TWILIO_VOICES = re.compile(r"^(polly\.|alice$|man$|woman$)", re.I)
+
+
+def _pick_voice(new: str = "", old: str = "") -> tuple[str, str]:
+    """(the Twilio voice, a log note or ""). `new` is TWILIO_VOICE, `old` the pre-split JARVIS_CALL_VOICE."""
+    new, old = (new or "").strip(), (old or "").strip()
+    if new:
+        return new, ""
+    if old and _TWILIO_VOICES.match(old):
+        return old, (f"call me: JARVIS_CALL_VOICE={old} is used as the Twilio voice; rename it to TWILIO_VOICE "
+                     "(JARVIS_CALL_VOICE is now the edge-tts voice for WhatsApp and Phone Link calls)")
+    return "Polly.Brian", ""
+
+
+TWILIO_VOICE, _TWILIO_VOICE_NOTE = _pick_voice(env("TWILIO_VOICE"), env("JARVIS_CALL_VOICE"))
+if _TWILIO_VOICE_NOTE:
+    log.info(_TWILIO_VOICE_NOTE)
+TWILIO_VOICE_LANG = env("TWILIO_VOICE_LANG", "en-GB")
 WATCH_WAITS = (45, 45, 60)  # seconds: when to look at how the call went
 _TWILIO_HINTS = {
     20003: "the Twilio Account SID or Auth Token in .env is wrong",

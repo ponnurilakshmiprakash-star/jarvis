@@ -108,7 +108,8 @@ phone rings and a voice reads the message. Two ways:
   numbers) and allow calls to your country (Voice > Settings > Geo permissions). Put `TWILIO_ACCOUNT_SID`,
   `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `JARVIS_CALL_PHONE` (yours, with country code) in `.env`. Trial
   calls start with a short Twilio notice; press any key to hear JARVIS. If you don't answer, JARVIS tells you on
-  Telegram what the call was about.
+  Telegram what the call was about. A Twilio voice name still in `JARVIS_CALL_VOICE` from before the split is
+  used for calls too, and the log says to rename it to `TWILIO_VOICE`.
 - **CallMeBot** (free Telegram voice calls): in Telegram open **@CallMeBot_txtbot** and send `/start` once. JARVIS
   rings the Telegram account in `JARVIS_CALL_ME` (your @username or phone number with country code), or your
   paired Telegram account if it has a @username. Its free line is often busy ("FLOOD"), so JARVIS retries for
@@ -199,11 +200,11 @@ answering for me".
   replies an hour to one person so you can take over. Each reply is sent to your phone (Telegram).
 - **Calls** (phone calls through Phone Link, and WhatsApp calls): **English only**, in any English accent. If a
   caller speaks another language, JARVIS says in English that it can only continue in English. It lets a call
-  ring about 5 seconds (so you can still answer yourself; `JARVIS_CALL_ANSWER_AFTER`), picks up in the voice
-  set by `JARVIS_CALL_VOICE`, says "Hello, this is JARVIS, an assistant answering this phone", answers simple
+  ring about 5 seconds (so you can still answer yourself; `JARVIS_CALL_ANSWER_AFTER`), picks up in the edge-tts
+  voice in `JARVIS_CALL_VOICE`, says "Hello, this is JARVIS, an assistant answering this phone", answers simple
   questions, takes a message, says goodbye and hangs up, then sends you a summary. It always says it's an
-  assistant and never pretends to be you. While it's on a call
-  its own ears and room voice are paused; "hang up" ends the call. It never answers **video** calls (that could
+  assistant and never pretends to be you. While it's on a call its own ears and room voice are paused; "hang up"
+  ends the call. It never answers **video** calls (that could
   turn the camera on): it tells you instead. Ordinary phone calls only ring on the laptop when Phone Link is set
   up for calls (Phone Link > Calls, which pairs the phone over Bluetooth); WhatsApp calls ring in WhatsApp Desktop.
   JARVIS spots a call from its notification, or (when the notification doesn't look like one) from the Accept

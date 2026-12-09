@@ -271,5 +271,51 @@ class CallMeTest(unittest.TestCase):
         self.assertIn("urgent alert through ntfy (topic jarvis-****)", s)
 
 
+class TwilioVoiceSettingTest(unittest.TestCase):
+    """TWILIO_VOICE is the Twilio voice; an older JARVIS_CALL_VOICE with a Twilio voice name still works."""
+
+    def test_twilio_voice_wins_when_both_are_set(self):
+        self.assertEqual(callme._pick_voice("Polly.Joanna", "Polly.Brian"), ("Polly.Joanna", ""))
+
+    def test_old_call_voice_is_kept_for_twilio_and_noted(self):
+        voice, note = callme._pick_voice("", "Polly.Brian")
+        self.assertEqual(voice, "Polly.Brian")
+        self.assertIn("JARVIS_CALL_VOICE=Polly.Brian", note)
+        self.assertIn("TWILIO_VOICE", note)
+
+    def test_an_edge_tts_voice_never_reaches_twilio(self):
+        for edge in ("en-GB-RyanNeural", "en-US-AndrewNeural", "en-IN-NeerjaNeural"):
+            self.assertEqual(callme._pick_voice("", edge), ("Polly.Brian", ""), edge)
+
+    def test_default_voice(self):
+        self.assertEqual(callme._pick_voice("", ""), ("Polly.Brian", ""))
+
+    def test_twiml_carries_the_chosen_voice(self):
+        saved = callme.TWILIO_VOICE
+        callme.TWILIO_VOICE = "Polly.Joanna"
+        try:
+            self.assertIn('<Say voice="Polly.Joanna"', callme._twiml("hi"))
+        finally:
+            callme.TWILIO_VOICE = saved
+
+    def test_startup_honours_the_old_setting_and_logs_it(self):
+        import importlib
+        saved = {k: os.environ.get(k) for k in ("TWILIO_VOICE", "JARVIS_CALL_VOICE")}
+        os.environ.pop("TWILIO_VOICE", None)
+        os.environ["JARVIS_CALL_VOICE"] = "Polly.Brian"
+        try:
+            with self.assertLogs("jarvis", level="INFO") as logs:
+                importlib.reload(callme)
+            self.assertEqual(callme.TWILIO_VOICE, "Polly.Brian")
+            self.assertTrue(any("JARVIS_CALL_VOICE=Polly.Brian" in line for line in logs.output), logs.output)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            importlib.reload(callme)
+
+
 if __name__ == "__main__":
     unittest.main()
