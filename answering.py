@@ -40,10 +40,10 @@ from settings import DATA, env, log, read_json, write_json
 STATE_FILE = DATA / "answering.json"
 REPLY_WAIT = float(env("JARVIS_REPLY_WAIT_SECONDS", "10"))   # let them finish typing
 REPLY_LIMIT = int(env("JARVIS_REPLY_LIMIT", "5"))             # replies per chat per hour
-CALL_LANGUAGES = tuple(x.strip().lower() for x in env("JARVIS_CALL_LANGUAGES", "telugu,english").split(",") if x.strip())
+CALL_LANGUAGES = ("english",)
 CALL_MAX_MINUTES = float(env("JARVIS_CALL_MAX_MINUTES", "10"))
 # seconds a call rings before JARVIS picks up (the owner can still answer it themselves first)
-ANSWER_AFTER = min(20.0, max(2.0, float(env("JARVIS_CALL_ANSWER_AFTER", "6"))))
+ANSWER_AFTER = min(20.0, max(2.0, float(env("JARVIS_CALL_ANSWER_AFTER", "5"))))
 REPLY_APPS = {"WhatsApp", "Phone"}
 RING_POLL = 1.5  # seconds between looks for a ringing call on screen (only while call answering is on)
 _AUTOMATED_TEXT = re.compile(
@@ -542,12 +542,12 @@ class CableMic:
 # ---------------------------------------------------------------------------------------------------------------
 # A call
 # ---------------------------------------------------------------------------------------------------------------
-CALL_SYSTEM = """You are JARVIS, an AI assistant talking on a phone call for the phone's owner, who can't come to \
+CALL_SYSTEM = """You are JARVIS, an AI assistant answering a phone call for the phone's owner, who cannot come to \
 the phone. The caller hears a synthetic voice: never pretend to be the owner.
-Language: speak the caller's language. Telugu -> natural spoken Telugu written in Telugu script (a Telugu voice reads \
-it; keep common English words they used, like "exam", "college", "OK"). English -> English. Hindi -> Hindi in \
-Devanagari. Follow them if they switch.
-Each turn: 1-2 short spoken sentences (under 30 words), warm and polite, no lists, no emojis, no markdown.
+English only: always answer in clear natural English, including when the caller has an Indian, British, American, \
+Australian or any other English accent. If a caller speaks another language, politely say in English that you can \
+only continue in English and ask them to repeat in English.
+Each turn: 1-2 short spoken sentences (under 25 words), warm and polite, no lists, no emojis, no markdown.
 Answer what they actually ask. General questions (facts, maths, meanings, the date or time, how-tos, simple \
 advice) -> answer directly and correctly in a sentence or two; don't deflect or offer a message instead.
 Needs current information (weather, news, scores, prices, opening hours, anything you aren't sure of) -> set \
@@ -559,24 +559,19 @@ Anything about the owner (where they are, plans, money, personal details, other 
 or guess; offer to take a message. Never agree to anything for the owner (meetings, payments, favours).
 Urgent or an emergency -> say you'll tell the owner right away, set "urgent": true.
 When they're done (bye, OK thanks, nothing else) -> a short goodbye and "end_call": true.
-Answer with JSON only: {"say": "...", "language": "telugu|english|hindi|...", "lookup": "", "end_call": false, \
+Answer with JSON only: {"say": "...", "language": "english", "lookup": "", "end_call": false, \
 "urgent": false, \
 "message_for_owner": "<what they want the owner to know, in English, or empty>", \
 "summary": "<the whole call so far in one English sentence>"}"""
 
 GREETINGS = {
     "english": "Hello, this is JARVIS, an assistant answering this phone. How can I help you?",
-    "telugu": "నమస్కారం, నేను JARVIS, ఈ ఫోన్‌కి జవాబిస్తున్న అసిస్టెంట్‌ని. మీకు ఎలా సహాయం చేయగలను?",
-    "hindi": "नमस्ते, मैं JARVIS हूँ, इस फ़ोन का जवाब देने वाला असिस्टेंट। मैं आपकी क्या मदद कर सकता हूँ?",
 }
 
 
 def _voice_for(language: str) -> str:
-    import interpreter
-    import voice
-    name = interpreter.resolve(language) or "english"
-    v = interpreter.LANGS.get(name, ("", "", ""))[1]
-    return v or getattr(voice, "VOICE", "") or "en-GB-RyanNeural"
+    # edge-tts voice for WhatsApp and Phone Link calls (English only); Twilio calls use their own TWILIO_VOICE.
+    return env("JARVIS_CALL_VOICE", "en-GB-RyanNeural").strip() or "en-GB-RyanNeural"
 
 
 def is_tone(samples: np.ndarray, rate: int = 16000) -> bool:
@@ -596,33 +591,26 @@ def is_tone(samples: np.ndarray, rate: int = 16000) -> bool:
 
 
 def transcribe(samples: np.ndarray, languages: tuple = CALL_LANGUAGES) -> tuple[str, str]:
-    """(language name, text) through Groq Whisper; picks between the expected languages when unsure."""
+    """(language name, text) through Groq Whisper in English-only call mode."""
     import audio_capture
-    import interpreter
     import recorder
     from openai import OpenAI
     client = OpenAI(api_key=env("GROQ_API_KEY"), base_url="https://api.groq.com/openai/v1", timeout=20, max_retries=1)
     wav = audio_capture.wav_bytes(samples)
 
-    def ask(code: str | None):
-        kw = {"language": code} if code else {}
+    def ask(code: str = "en"):
         r = client.audio.transcriptions.create(model=env("JARVIS_WHISPER_MODEL", "whisper-large-v3-turbo"),
-                                               file=("call.wav", wav), temperature=0, response_format="verbose_json",
-                                               **kw)
+                                               file=("call.wav", wav), language=code, temperature=0,
+                                               response_format="verbose_json")
         segs = [s if isinstance(s, dict) else getattr(s, "__dict__", {}) for s in (r.segments or [])]
         prob = min((float(s.get("no_speech_prob") or 0) for s in segs), default=0.0)
         logp = sum(float(s.get("avg_logprob") or -1) for s in segs) / len(segs) if segs else -9.0
         return (getattr(r, "language", "") or "").lower(), (r.text or "").strip(), prob, logp
 
-    lang, text, prob, _ = ask(None)
+    lang, text, prob, _ = ask("en")
     if prob > 0.6 or text.lower().strip(" .!,") in recorder.JUNK:
         return "", ""
-    name = interpreter.resolve(lang) or lang
-    if languages and name not in languages:
-        tries = [(ask(interpreter.LANGS[n][0]), n) for n in languages if n in interpreter.LANGS]
-        if tries:
-            (_, text, _, _), name = max(tries, key=lambda t: t[0][3])
-    return name, text
+    return "english", text
 
 
 class CallSession:
@@ -646,6 +634,9 @@ class CallSession:
         self._cap = None
         self._out_index = None
         self.end_reason = ""  # for the log: who or what ended the call
+        self._speaking = False  # for the log: who or what ended the call
+        self._echo_guard_until = 0.0
+        self._own_utterances: collections.deque[str] = collections.deque(maxlen=8)
 
     def cancel(self, end: bool = False):
         """Stop talking: end=True also hangs up (the owner said so), otherwise the call stays up for them."""
@@ -655,12 +646,38 @@ class CallSession:
 
     # ---------- audio in ----------
     def _on_audio(self, x: np.ndarray):
+        if self._speaking or time.time() < self._echo_guard_until:
+            return
         self._audio.put(x)
         rms = float(np.sqrt(np.mean(x.astype(np.float32) ** 2))) if len(x) else 0.0
         self._level = 0.6 * self._level + 0.4 * rms
 
+    @staticmethod
+    def _words(text: str) -> list[str]:
+        return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+    def _is_echo(self, text: str) -> bool:
+        heard = self._words(text)
+        if len(heard) < 2:
+            return False
+        heard_set = set(heard)
+        for own in self._own_utterances:
+            words = self._words(own)
+            if len(words) < 2:
+                continue
+            own_set = set(words)
+            overlap = len(heard_set & own_set)
+            if overlap >= 3 and overlap / max(1, len(set(heard_set))) >= 0.7:
+                return True
+        return False
+
     def listen(self, wait: float = 8.0, longest: float = 25.0) -> np.ndarray | None:
         """The caller's next utterance (16 kHz int16), or None if they stay quiet for `wait` seconds."""
+        while True:
+            try:
+                self._audio.get_nowait()
+            except queue.Empty:
+                break
         frame = 800  # 50 ms
         floor, speech, quiet, started = 150.0, [], 0, None
         buf = np.zeros(0, np.int16)
@@ -692,7 +709,7 @@ class CallSession:
                     continue
                 speech.append(f)
                 quiet = 0 if loud else quiet + 1
-                if quiet >= 18 or len(speech) * 0.05 >= longest:  # 0.9 s of quiet ends the sentence
+                if quiet >= 12 or len(speech) * 0.05 >= longest:  # 0.6 s of quiet ends the sentence
                     return np.concatenate(speech)
         return None
 
@@ -711,21 +728,27 @@ class CallSession:
         if not text:
             return
         self.transcript.append(f"JARVIS: {text}")
-        mp3 = asyncio.run(self._synth(text, _voice_for(language)))
-        pcm = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.FLOAT32, nchannels=2, sample_rate=48000)
-        samples = np.frombuffer(pcm.samples, dtype=np.float32).reshape(-1, 2)
-        if self._out_index is None:
-            self._out_index = _cable_out_index()
-        talking_over = 0
-        with sd.OutputStream(device=self._out_index, samplerate=48000, channels=2, dtype="float32") as out:
-            for i in range(0, len(samples), 4800):  # 100 ms at a time, so the caller can interrupt
-                if self._cancel.is_set() or not self._active:
-                    return
-                out.write(samples[i:i + 4800])
-                talking_over = talking_over + 1 if self._level > 1500 else 0
-                if talking_over >= 8:  # they've talked over JARVIS for most of a second: stop and listen
-                    log.info("answering: caller interrupted")
-                    return
+        self._own_utterances.append(text)
+        self._speaking = True
+        try:
+            mp3 = asyncio.run(self._synth(text, _voice_for(language)))
+            pcm = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.FLOAT32, nchannels=2, sample_rate=48000)
+            samples = np.frombuffer(pcm.samples, dtype=np.float32).reshape(-1, 2)
+            if self._out_index is None:
+                self._out_index = _cable_out_index()
+            talking_over = 0
+            with sd.OutputStream(device=self._out_index, samplerate=48000, channels=2, dtype="float32") as out:
+                for i in range(0, len(samples), 4800):  # 100 ms at a time, so the caller can interrupt
+                    if self._cancel.is_set() or not self._active:
+                        return
+                    out.write(samples[i:i + 4800])
+                    talking_over = talking_over + 1 if self._level > 1500 else 0
+                    if talking_over >= 8:  # they've talked over JARVIS for most of a second: stop and listen
+                        log.info("answering: caller interrupted")
+                        return
+        finally:
+            self._speaking = False
+            self._echo_guard_until = time.time() + 1.2
 
     # ---------- the conversation ----------
     def _think(self, opening: bool = False, note: str = "") -> dict:
@@ -739,11 +762,11 @@ class CallSession:
                   + "Conversation so far:\n" + ("\n".join(self.transcript[-24:]) or "(nothing yet)")
                   + (f"\n{note}\nUse this to answer them now." if note else "")
                   + ("\nThey've just picked up: open the call." if opening else "\nYour next turn:"))
-        raw = brain.complete(prompt, system=CALL_SYSTEM, max_tokens=600, timeout=30)
+        raw = brain.complete(prompt, system=CALL_SYSTEM, max_tokens=300, timeout=12)
         out = _json(raw)
         if not out and raw and raw.strip():  # the model answered in plain words instead of JSON: say them
             log.info("answering: call reply wasn't JSON; speaking it as it is")
-            out = {"say": re.sub(r"[*#`]", "", raw.strip())[:300]}
+            out = {"say": re.sub(r"[*#`]", "", raw.strip())[:300], "language": "english"}
         return out
 
     def _lookup(self, query: str) -> str:
@@ -811,17 +834,8 @@ class CallSession:
             log.info("answering: picked up a call")
             self._start_audio()
             threading.Thread(target=self._watch_call, name="call-watch", daemon=True).start()
-            first = self.listen(wait=3.5)  # most people say hello first: that tells us their language
-            if first is not None:
-                self.language, text = transcribe(first)
-                if text:
-                    self.transcript.append(f"Caller: {text}")
-            lang = self.language if self.language in GREETINGS else ""
-            if lang:
-                self.say(GREETINGS[lang], lang)
-            else:  # nothing heard yet: English, then Telugu
-                self.say(GREETINGS["english"], "english")
-                self.say(GREETINGS["telugu"], "telugu")
+            self.language = "english"
+            self.say(GREETINGS["english"], "english")
             self._converse()
         except Exception:
             log.exception("answering: call failed")
@@ -844,6 +858,9 @@ class CallSession:
                     continue  # ringing
                 lang, text = transcribe(utt)
                 if text:
+                    if self._is_echo(text):
+                        log.info("answering: ignored outgoing transcript matching JARVIS's own response")
+                        continue
                     self.language = lang
                     self.transcript.append(f"{self.who}: {text}")
                     picked = True
@@ -852,7 +869,8 @@ class CallSession:
                 self.summary = "No one answered."
                 return
             out = self._think(opening=True)
-            self.language = out.get("language") or self.language
+            self.language = "english"
+            out["language"] = "english"
             self.say(str(out.get("say") or GREETINGS.get(self.language, GREETINGS["english"])), self.language)
             self._converse()
         except Exception:
@@ -863,17 +881,15 @@ class CallSession:
     def _converse(self):
         silent = 0
         while self._active and not self._cancel.is_set() and time.time() - self.started < CALL_MAX_MINUTES * 60:
-            utt = self.listen(wait=9)
+            utt = self.listen(wait=7)
             if utt is None:
                 silent += 1
                 if silent >= 2 or not self._active:
                     self.end_reason = self.end_reason or "no one spoke for a while"
                     if self._active:
-                        self.say("I'll let the owner know you called. Goodbye!" if self.language != "telugu"
-                                 else "మీరు కాల్ చేసారని చెప్తాను. ఉంటాను!", self.language or "english")
+                        self.say("I'll let the owner know you called. Goodbye!", "english")
                     return
-                self.say("Are you still there?" if self.language != "telugu" else "లైన్‌లో ఉన్నారా?",
-                         self.language or "english")
+                self.say("Are you still there?", "english")
                 continue
             silent = 0
             if is_tone(utt):
@@ -881,20 +897,23 @@ class CallSession:
             lang, text = transcribe(utt)
             if not text:
                 continue
-            self.language = lang or self.language
+            if self._is_echo(text):
+                log.info("answering: ignored caller transcript matching JARVIS's own response")
+                continue
+            self.language = "english"
             self.transcript.append(f"{'Caller' if not self.outgoing else self.who}: {text}")
             asked = time.time()
             out = self._think()
             looked = 0
             while out.get("lookup") and looked < 2 and self._active and not self._cancel.is_set():
                 looked += 1  # "one moment" while it checks the weather, news or a fact
-                self.say(str(out.get("say") or ("ఒక్క నిమిషం." if self.language == "telugu" else "One moment.")),
-                         self.language or "english")
+                self.say(str(out.get("say") or "One moment."), "english")
                 out = self._think(note=self._lookup(str(out["lookup"])))
             log.info("answering: call turn: heard %d words, replied with %d words after %.1f s%s",
                      len(text.split()), len(str(out.get("say") or "").split()), time.time() - asked,
                      f" ({looked} look-up{'s' if looked > 1 else ''})" if looked else "")
-            self.language = str(out.get("language") or self.language)
+            self.language = "english"
+            out["language"] = "english"
             self.summary = str(out.get("summary") or self.summary)
             if out.get("message_for_owner"):
                 self.message = str(out["message_for_owner"])
