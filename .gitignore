@@ -13,3 +13,11 @@ __pycache__/
 .ruff_cache/
 .claude/
 *.tmp
+
+# Vendored projects with their own git history: kept out of this repository
+jcode/
+humanizer/
+
+# Private channel notes: not committed
+youtube_channel_description.txt
+youtube_niche_reference.md

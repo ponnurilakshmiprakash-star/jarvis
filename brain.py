@@ -81,12 +81,12 @@ PARALLEL_SAFE = {"get_weather", "get_news", "web_search", "read_webpage", "check
                  "search_files", "find_files", "list_files", "read_file", "system_info", "read_messages",
                  "search_past_conversations", "cloud_status", "deep_think", "analyze_data", "stock_market"}
 PHONE_SCREEN = "App in front: "  # how phone.screen_map's list of the phone's screen starts
-HEDGE_AFTER = float(os.environ.get("JARVIS_HEDGE_SECONDS", "").strip() or 2.0)
+HEDGE_AFTER = float(os.environ.get("JARVIS_HEDGE_SECONDS", "").strip() or 1.0)
 UNMEASURED = 3.0   # seconds assumed for a backup that hasn't answered yet this run (when choosing which to ask)
 HEDGE_AGAIN = 6.0  # still no answer this long after the last backup was asked: ask one more
 HEDGE_MAX = 3      # backups asked per request at most (they spend free-tier requests)
 # Cloud providers: give up connecting after a few seconds (a dead connection then fails over quickly).
-CLOUD_TIMEOUT = Timeout(60.0, connect=6.0)
+CLOUD_TIMEOUT = Timeout(45.0, connect=3.0)
 
 # The offline brain: a small model on this laptop's GPU, served by Ollama's OpenAI-compatible API.
 LOCAL_URL = "http://localhost:11434/v1"
@@ -164,7 +164,8 @@ _ACTION_CUES = {
                 r"summary|where did|how much|scan|email|payment",
     "scan_document": r"scan|page|document|pdf|paper|sheet|copy",
     "rewrite_text": r"rewrite|rephrase|fix|grammar|spelling|formal|polite|shorter|longer|simplif|translat|reply|"
-                    r"respond|improve|edit|correct|bullet|tone|selected|this",
+                    r"respond|improve|edit|correct|bullet|tone|selected|this|humaniz|humanis|less ai|robotic|"
+                    r"more natural|sound human",
     "gestures": r"gesture|hand|camera|webcam|turn\b.*\b(?:on|off)|stop|disable|enable|status",
     "recorder": r"record|recording|notes|lecture|class|meeting|transcri|stop|search|find|summar|status|said",
     "presence": r"lock|camera|webcam|auto|presence|leave|left|away|welcome|greet|turn\b.*\b(?:on|off)|stop|disable|"
@@ -192,6 +193,7 @@ _ACTION_CUES = {
     "youtube_coach": r"youtube|video|short|channel|script|hook|title|thumbnail|retention|chapter|timestamp|comment|"
                      r"seo|tag|description|transcript|viral|outlier|niche|audit|edit|dead air|plan|calendar|coach|"
                      r"voice|score|lint|check|formula|yt-",
+    "jcode": r"jcode|coding agent|code agent|write code|implement|integrate|debug|refactor|review.*code|fix.*bug",
 }
 # Real share orders, publishing a website, uploading a video and ringing the owner's phone happen only when their own
 # latest words ask.
@@ -213,7 +215,7 @@ ACTION_CUES = {name: re.compile(rf"\b(?:{cue})", re.I) for name, cue in _ACTION_
 CORE_TOOLS = {"web_search", "read_webpage", "get_weather", "get_news", "open_app", "open_url", "close_app",
               "play_youtube", "media_control", "set_volume", "schedule_routine", "list_routines", "cancel_routine",
               "remember", "send_message", "read_messages", "search_web_in_browser", "take_screenshot", "type_text",
-              "press_keys", "window_control", "system_info", "find_files", "wait"}
+              "press_keys", "window_control", "system_info", "find_files", "jcode", "wait"}
 EXTRA_TOOLS_MAX = 10
 EXTRA_TOOLS_TURNS = 3  # a tool switched on with more_tools stays offered for this many requests
 RECENT_REQUESTS = 4    # a tool used in one of the last this-many requests (this one included) stays offered
@@ -319,13 +321,16 @@ def build_routes() -> list[Route]:
             routes.append(route)
 
     base = _cfg("JARVIS_BASE_URL", default=DEFAULT_BASE_URL)
-    key = _cfg("JARVIS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", default="missing")
+    is_openrouter = "openrouter.ai" in base
+    key = (_cfg("OPENROUTER_API_KEY", default="missing") if is_openrouter
+           else _cfg("JARVIS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", default="missing"))
     is_gemini = "generativelanguage.googleapis" in base
     is_mistral = "mistral.ai" in base
     main = OpenAI(api_key=key, base_url=base, timeout=CLOUD_TIMEOUT, max_retries=0)
     model = _cfg("JARVIS_MODEL", default=DEFAULT_MODEL)
-    primary_vision = _cfg("JARVIS_VISION", default="1" if is_gemini or is_mistral else "0") == "1"
-    name = "gemini" if is_gemini else "primary"
+    is_claude = model.startswith("anthropic/claude-")
+    primary_vision = _cfg("JARVIS_VISION", default="1" if is_gemini or is_mistral or is_claude else "0") == "1"
+    name = "gemini" if is_gemini else "openrouter" if is_openrouter else "primary"
     thinking = _cfg("JARVIS_THINKING", default="minimal").lower()  # minimal | low | medium | high | default
     effort = None if thinking in ("default", "auto", "") else thinking
 
@@ -925,6 +930,7 @@ class Brain:
             SHARED_ROUTES[:] = self.routes
         self.allowed_tools = allowed_tools
         self.model = self.routes[0].model
+        self.preferred_route: str | None = None
         self.last_route = ""
         self.winner: Route | None = None  # the route that gave the last answer
         self.tools = self._allowed(_to_openai_tools())
@@ -1291,6 +1297,10 @@ class Brain:
         needs_vision = any(m.get("role") == "user" and isinstance(m.get("content"), list) for m in self.messages)
         if needs_vision:
             healthy = [r for r in healthy if r.vision] + [r for r in healthy if not r.vision]  # screen work
+        preferred_route = getattr(self, "preferred_route", None)
+        preferred = next((r for r in healthy if r.label == preferred_route), None)
+        if not offline and preferred is not None and (not needs_vision or preferred.vision):
+            healthy = [preferred] + [r for r in healthy if r is not preferred]
         order = healthy + [r for r in routes if r.down_until > now]
         if getattr(self, "_skip", None):  # models that declined this request go last
             order = [r for r in order if not self._skipped(r)] or order

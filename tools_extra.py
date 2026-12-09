@@ -329,6 +329,11 @@ def task_observer(action: str = "review", ids: str = "", text: str = "") -> str:
     return observer.task_observer(action, ids, text)
 
 
+def jcode(action: str = "run", task: str = "", workdir: str = "", context: str = "") -> str:
+    import jcode_agent
+    return jcode_agent.jcode(action, task, workdir, context)
+
+
 def run_python(code: str) -> str:
     import code_runner
     return code_runner.run_python(code)
@@ -443,6 +448,9 @@ TOOLS = [
     {"name": "task_observer", "description": "Task observer (adapted from the Task Observer skill): JARVIS logs where it fell short (the owner's corrections, repeated requests, tool errors, failed, stuck or slow requests). 'review' (when the owner asks to review your observations, what you've noticed, or how you could do better) returns the instructions plus the grouped observations: propose small evidenced improvements and change nothing until the owner approves; 'report' (text = the approved proposals) saves code changes for Claude Code; 'resolve' (ids) marks observations dealt with; 'list'; 'forget' deletes them all (only when asked).",
      "input_schema": _schema({"action": _enum("review", "list", "resolve", "report", "forget"), "ids": S,
                               "text": S}, [])},
+    {"name": "jcode", "description": "Run Jcode, JARVIS's autonomous coding agent, on a software task. 'run' uses Claude Sonnet 5.5 as the primary coding brain; 'review' uses Claude Opus 5.5 as the advisor to review bugs, regressions and missing requirements; 'status' reports whether Jcode is ready. workdir is optional and defaults to the JARVIS repository.",
+     "input_schema": _schema({"action": _enum("run", "review", "status"), "task": S, "workdir": S,
+                              "context": S}, ["action"])},
     {"name": "run_python", "description": "Run Python code on this laptop for exact answers and return what it prints (a bare last line's value is printed too): calculate, compute, maths, percentages, interest and EMI, unit and currency conversions with a given rate, dates and ages, statistics, probability and simulations, sorting and counting, text processing, reading a file the owner names. Standard library plus numpy, pandas and scipy; no internet, no installing, no writing or deleting files, no controlling the computer; 20 s limit.",
      "input_schema": _schema({"code": S}, ["code"])},
 ]
@@ -455,5 +463,5 @@ FUNCTIONS = {
     "background_task": background_task, "holo_desk": holo_desk, "stock_market": stock_market,
     "paper_trade": paper_trade, "broker": broker, "call_me": call_me, "marketing": marketing, "leads": leads,
     "website": website, "youtube_studio": youtube_studio, "youtube_coach": youtube_coach,
-    "jarvis_setup": jarvis_setup, "task_observer": task_observer, "run_python": run_python,
+    "jarvis_setup": jarvis_setup, "task_observer": task_observer, "jcode": jcode, "run_python": run_python,
 }

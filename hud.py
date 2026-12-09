@@ -105,8 +105,9 @@ class Orb:
         d = ImageDraw.Draw(img)
 
         speak = 0.5 + 0.5 * math.sin(t * 9.0) * math.sin(t * 3.3) if state == "speaking" else 0.0
+        breathe = 1 + 0.02 * math.sin(t * 1.6)
         swell = 1 + 0.16 * self.level + 0.05 * speak
-        R = S * 0.30 * swell
+        R = S * 0.30 * swell * breathe
 
         def colour(b: float, white: float = 0.0):
             b = max(0.0, min(1.4, b * bright))
@@ -155,12 +156,12 @@ class Orb:
 
         # --- segmented dial rings + ticks ---
         for r, w, segs, sp in self.rings:
-            rr = S * r * (1 + 0.04 * self.level)
+            rr = S * r * (1 + 0.04 * self.level) * breathe
             rot = math.degrees(self.frag_phase * sp)
             box = (c - rr, c - rr, c + rr, c + rr)
             for start, ext in segs:
                 d.arc(box, start + rot, start + rot + ext, fill=colour(0.85), width=w)
-        rt = S * 0.488
+        rt = S * 0.488 * breathe
         rot = self.frag_phase * 0.05
         for a in range(0, 360, 4):
             ang = math.radians(a) + rot
@@ -171,12 +172,12 @@ class Orb:
 
         # --- data fragments ---
         for r, a0, ext, w, sp, b in self.frag:
-            rr = S * r
+            rr = S * r * breathe
             a = a0 + math.degrees(self.frag_phase * sp * 0.6)
             flick = 0.7 + 0.3 * math.sin(t * 3 + a0)
             d.arc((c - rr, c - rr, c + rr, c + rr), a, a + ext, fill=colour(b * flick), width=int(w))
         for r, a0, bw, bh, sp, b in self.blocks:
-            rr = S * r * swell ** 0.5
+            rr = S * r * swell ** 0.5 * breathe
             a = a0 + self.frag_phase * sp * 0.3
             bx, by = c + math.cos(a) * rr, c + math.sin(a) * rr
             d.rectangle((bx - bw / 2, by - bh / 2, bx + bw / 2, by + bh / 2), fill=colour(b * 0.8, 0.1))
@@ -186,14 +187,15 @@ class Orb:
             ang = (t * (2.4 if state == "working" else 1.6)) % (2 * math.pi)
             for k2 in range(14):
                 a = ang - k2 * 0.035
-                d.line((c + math.cos(a) * S * 0.12, c + math.sin(a) * S * 0.12,
-                        c + math.cos(a) * S * 0.47, c + math.sin(a) * S * 0.47), fill=colour(0.9 * (1 - k2 / 14)), width=2)
+                d.line((c + math.cos(a) * S * 0.12 * breathe, c + math.sin(a) * S * 0.12 * breathe,
+                        c + math.cos(a) * S * 0.47 * breathe, c + math.sin(a) * S * 0.47 * breathe),
+                       fill=colour(0.9 * (1 - k2 / 14)), width=2)
 
         # --- core: a hot gyroscope of rings around a small bright centre ---
         pulse = 0.5 + 0.5 * math.sin(t * (4 if state != "idle" else 1.6))
-        core = S * (0.026 + 0.006 * pulse + 0.02 * self.level + 0.012 * speak)
+        core = S * (0.026 + 0.006 * pulse + 0.02 * self.level + 0.012 * speak) * breathe
         for rr, w, ext, sp in ((0.105, 2, 250, 1.0), (0.075, 3, 300, -1.6), (0.052, 2, 330, 2.3)):
-            rr *= S * swell
+            rr *= S * swell * breathe
             a = math.degrees(self.frag_phase * sp)
             d.arc((c - rr, c - rr, c + rr, c + rr), a, a + ext, fill=colour(1.0, 0.15), width=w)
         d.ellipse((c - core * 1.7, c - core * 1.7, c + core * 1.7, c + core * 1.7), fill=colour(0.45))

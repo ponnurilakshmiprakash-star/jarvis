@@ -19,7 +19,7 @@ import time
 import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import messagebox, scrolledtext, simpledialog
+from tkinter import messagebox, scrolledtext, simpledialog, ttk
 
 if sys.stdout is None:  # pythonw has no console; some libraries still print
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -72,6 +72,10 @@ from settings import log  # noqa: E402
 
 BG, PANEL, GOLD, DIM, TEXT, STEEL, RED, ALERT = ("#05070d", "#0b0f17", "#ffb627", "#7a5212", "#f3e9d6",
                                                  "#7dd3fc", "#f87171", "#ff8a3d")
+UI_BG, UI_SIDEBAR, UI_CARD = BG, "#090c12", PANEL
+UI_TEXT, UI_MUTED, UI_ACCENT, UI_BORDER = TEXT, "#9a8763", GOLD, "#332712"
+UI_SELECTED = "#15130d"
+UI_ORB_BG = BG
 ULTRON_RED = "#ff2a1f"  # the offline persona's colour (persona.py)
 IPC_PORT = int(settings.env("JARVIS_PORT", "47653"))
 HOTKEY_TEXT = "Ctrl+Alt+J"
@@ -456,70 +460,231 @@ class JarvisApp:
     def _build_ui(self):
         root = self.root
         root.title("J.A.R.V.I.S.")
-        root.geometry("580x800")
-        root.configure(bg=BG)
-        root.minsize(440, 600)
+        root.geometry("1440x900")
+        root.configure(bg=UI_BG)
+        root.minsize(920, 680)
         root.protocol("WM_DELETE_WINDOW", self.hide_window)
         root.bind("<Escape>", lambda e: self.stop_all())
         root.report_callback_exception = lambda *a: log.error("Tk callback error", exc_info=a)
 
         from PIL import Image, ImageTk
         scale = max(1.0, root.winfo_fpixels("1i") / 96)
-        self.orb_size = int(min(420, max(260, 300 * scale)))
+        self.orb_size = int(min(360, max(240, 280 * scale)))
         overlay_size = int(self.orb_size * 0.62)
         blank = Image.new("RGB", (self.orb_size, self.orb_size), (5, 7, 13))
         self.orb_photo = ImageTk.PhotoImage(blank)
         self.overlay_photo = ImageTk.PhotoImage(Image.new("RGB", (overlay_size, overlay_size), (0, 0, 0)))
         self.renderer = OrbRenderer(self.orb_size, overlay_size)
 
-        self.title_lbl = tk.Label(root, text="J . A . R . V . I . S", fg=GOLD, bg=BG, font=("Consolas", 18, "bold"))
-        self.title_lbl.pack(pady=(12, 0))
-        self.status_lbl = tk.Label(root, text="ONLINE", fg=DIM, bg=BG, font=("Consolas", 10))
-        self.status_lbl.pack()
+        root.grid_rowconfigure(0, weight=1)
+        root.grid_columnconfigure(1, weight=1)
+        self.sidebar = tk.Frame(root, bg=UI_SIDEBAR, width=260, padx=18, pady=20)
+        self.sidebar.grid(row=0, column=0, sticky="ns")
+        self.sidebar.grid_propagate(False)
+        workspace = tk.Frame(root, bg=UI_BG)
+        workspace.grid(row=0, column=1, sticky="nsew")
+        workspace.grid_rowconfigure(1, weight=1)
+        workspace.grid_columnconfigure(0, weight=1)
+        self.sidebar_visible = True
 
-        self.orb_label = tk.Label(root, image=self.orb_photo, bg=BG, bd=0, cursor="hand2")
-        self.orb_label.pack(pady=4)
-        self.orb_label.bind("<Button-1>", lambda e: self.talk())
+        brand = tk.Frame(self.sidebar, bg=UI_SIDEBAR)
+        brand.pack(fill="x", pady=(0, 28))
+        tk.Label(brand, text="◉", fg=UI_ACCENT, bg=UI_SIDEBAR,
+                 font=("Segoe UI Symbol", 22, "bold")).pack(side="left", padx=(0, 10))
+        tk.Label(brand, text="J.A.R.V.I.S.", fg=UI_TEXT, bg=UI_SIDEBAR,
+                 font=("Segoe UI", 15, "bold")).pack(side="left")
 
-        # Bottom rows are packed first (side=bottom) so they stay visible however small the window gets.
-        self.hint = tk.Label(root, text="", fg="#6b5a3a", bg=BG, font=("Segoe UI", 8))
-        self.hint.pack(side="bottom", pady=(4, 8))
-        opts = tk.Frame(root, bg=BG)
-        opts.pack(side="bottom", fill="x", padx=14)
-        bar = tk.Frame(root, bg=BG)
-        bar.pack(side="bottom", fill="x", padx=14, pady=10)
+        new_chat = tk.Button(self.sidebar, text="＋  New chat", command=self.new_chat,
+                             bg=UI_ACCENT, fg="#ffffff", activebackground="#934d2d",
+                             activeforeground="#ffffff", relief="flat", bd=0,
+                             font=("Segoe UI", 11, "bold"), padx=12, pady=11, cursor="hand2")
+        new_chat.pack(fill="x", pady=(0, 28))
+        tk.Label(self.sidebar, text="YOUR SPACE", fg=UI_MUTED, bg=UI_SIDEBAR,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 9))
+        self.current_chat = tk.Label(self.sidebar, text="●  Current conversation",
+                                     fg=UI_TEXT, bg=UI_SELECTED, anchor="w",
+                                     font=("Segoe UI", 10), padx=11, pady=10)
+        self.current_chat.pack(fill="x")
+        tk.Label(self.sidebar, text="JARVIS assistant", fg=UI_MUTED, bg=UI_SIDEBAR,
+                 font=("Segoe UI", 9), padx=29).pack(anchor="w", pady=(3, 18))
+        self._sidebar_button(self.sidebar, "Holo desk", self.open_desk)
+        self._sidebar_button(self.sidebar, "Routines", self.show_routines)
 
-        self.log = scrolledtext.ScrolledText(root, bg=PANEL, fg=TEXT, insertbackground=GOLD, relief="flat",
-                                             font=("Segoe UI", 10), wrap="word", padx=10, pady=8, state="disabled",
-                                             height=8)
-        self.log.pack(fill="both", expand=True, padx=14)
-        self.log.tag_config("you", foreground=STEEL, font=("Segoe UI", 10, "bold"))
-        self.log.tag_config("jarvis", foreground=GOLD, font=("Segoe UI", 10, "bold"))
-        self.log.tag_config("tool", foreground="#6b7280", font=("Consolas", 9))
-        self.log.tag_config("alert", foreground=ALERT)
-        self.log.tag_config("err", foreground=RED)
-
-        self._build_overlay(overlay_size)
-
-        self.entry = tk.Entry(bar, bg=PANEL, fg=TEXT, insertbackground=GOLD, relief="flat", font=("Segoe UI", 11))
-        self.entry.pack(side="left", fill="x", expand=True, ipady=8)
-        self.entry.bind("<Return>", lambda e: self.submit_text())
-        self.entry.focus_set()
-        self._btn(bar, "➤", self.submit_text).pack(side="left", padx=(6, 0))
-        self._btn(bar, "🎤", self.talk).pack(side="left", padx=(6, 0))
-        self._btn(bar, "■", self.stop_all).pack(side="left", padx=(6, 0))
-
+        prefs = tk.Frame(self.sidebar, bg=UI_SIDEBAR)
+        prefs.pack(side="bottom", fill="x", pady=(18, 0))
+        tk.Label(prefs, text="PREFERENCES", fg=UI_MUTED, bg=UI_SIDEBAR,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 8))
         self.vars = {}
         for key, label in (("wake_word", "Wake word"), ("speak", "Speak replies"),
                            ("start_with_windows", "Start with Windows")):
             var = tk.BooleanVar(value=self.cfg[key])
             self.vars[key] = var
-            tk.Checkbutton(opts, text=label, variable=var, command=lambda k=key: self.set_option(k),
-                           bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG, activeforeground=GOLD,
-                           font=("Segoe UI", 9)).pack(side="left")
-        self._btn(opts, "New chat", self.new_chat, small=True).pack(side="right")
-        self._btn(opts, "Routines", self.show_routines, small=True).pack(side="right", padx=(0, 6))
-        self._btn(opts, "Holo desk", self.open_desk, small=True).pack(side="right", padx=(0, 6))
+            tk.Checkbutton(prefs, text=label, variable=var, command=lambda k=key: self.set_option(k),
+                           bg=UI_SIDEBAR, fg=UI_TEXT, selectcolor=UI_CARD, activebackground=UI_SIDEBAR,
+                           activeforeground=UI_ACCENT, font=("Segoe UI", 9), anchor="w",
+                           padx=0).pack(fill="x", pady=3)
+
+        topbar = tk.Frame(workspace, bg=UI_CARD, height=58, padx=22)
+        topbar.grid(row=0, column=0, sticky="ew")
+        topbar.grid_propagate(False)
+        tk.Button(topbar, text="☰", command=self.toggle_sidebar, bg=UI_CARD, fg=UI_MUTED,
+                  activebackground=UI_SIDEBAR, relief="flat", bd=0, font=("Segoe UI", 15),
+                  cursor="hand2").pack(side="left", padx=(0, 14))
+        tk.Label(topbar, text="JARVIS", fg=UI_TEXT, bg=UI_CARD,
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.status_lbl = tk.Label(topbar, text="ONLINE", fg=UI_ACCENT, bg=UI_CARD,
+                                   font=("Segoe UI", 9, "bold"))
+        self.status_lbl.pack(side="right", padx=(12, 0))
+        tk.Button(topbar, text="Restart", command=self.restart, bg=UI_CARD, fg=UI_ACCENT,
+                  activebackground=UI_SIDEBAR, activeforeground=UI_TEXT, relief="flat", bd=0,
+                  font=("Segoe UI", 9, "bold"), padx=8, pady=5, cursor="hand2").pack(side="right")
+
+        center = tk.Frame(workspace, bg=UI_BG, padx=34, pady=12)
+        center.grid(row=1, column=0, sticky="nsew")
+        center.grid_rowconfigure(3, weight=1)
+        center.grid_columnconfigure(0, weight=1)
+
+        welcome = tk.Frame(center, bg=UI_BG)
+        welcome.grid(row=0, column=0, sticky="ew", pady=(3, 7))
+        self.title_lbl = tk.Label(welcome, text="J . A . R . V . I . S", fg=UI_ACCENT, bg=UI_BG,
+                                  font=("Segoe UI", 21, "bold"))
+        self.title_lbl.pack()
+        tk.Label(welcome, text="Your personal assistant, ready when you are.",
+                 fg=UI_MUTED, bg=UI_BG, font=("Segoe UI", 10)).pack(pady=(2, 0))
+
+        orb_stage = tk.Frame(center, bg=UI_ORB_BG, width=self.orb_size, height=self.orb_size)
+        orb_stage.grid(row=1, column=0, pady=(0, 12))
+        orb_stage.grid_propagate(False)
+        self.orb_label = tk.Label(orb_stage, image=self.orb_photo, bg=UI_ORB_BG, bd=0, cursor="hand2")
+        self.orb_label.pack(fill="both", expand=True)
+        self.orb_label.bind("<Button-1>", lambda e: self.talk())
+
+        conversation_label = tk.Frame(center, bg=UI_BG)
+        conversation_label.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        tk.Label(conversation_label, text="Conversation", fg=UI_TEXT, bg=UI_BG,
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.log = scrolledtext.ScrolledText(center, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_ACCENT,
+                                             relief="flat", font=("Segoe UI", 10), wrap="word", padx=16, pady=12,
+                                             state="disabled", height=7, highlightthickness=1,
+                                             highlightbackground=UI_BORDER)
+        self.log.vbar.configure(bg=UI_CARD, troughcolor=UI_BG, activebackground=UI_BORDER,
+                                highlightbackground=UI_BG, relief="flat", bd=0)
+        self.log.grid(row=3, column=0, sticky="nsew")
+        self.log.tag_config("you", foreground=STEEL, font=("Segoe UI", 10, "bold"))
+        self.log.tag_config("jarvis", foreground=UI_ACCENT, font=("Segoe UI", 10, "bold"))
+        self.log.tag_config("tool", foreground=UI_MUTED, font=("Consolas", 9))
+        self.log.tag_config("alert", foreground=UI_ACCENT)
+        self.log.tag_config("err", foreground=RED)
+
+        composer = tk.Frame(center, bg=UI_CARD, padx=12, pady=10, highlightthickness=1,
+                            highlightbackground=UI_BORDER)
+        composer.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        composer.grid_columnconfigure(0, weight=1)
+        self.entry = tk.Text(composer, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_ACCENT, relief="flat",
+                             font=("Segoe UI", 11), wrap="word", height=3, padx=3, pady=3)
+        self.entry.grid(row=0, column=0, sticky="ew", padx=(2, 12))
+        self.input_placeholder = "Message JARVIS...  (Enter to send · Shift+Enter for newline)"
+        self.entry.insert("1.0", self.input_placeholder)
+        self.entry.configure(fg=UI_MUTED)
+        self.entry.bind("<FocusIn>", self._clear_input_hint)
+        self.entry.bind("<FocusOut>", self._restore_input_hint)
+        self.entry.bind("<Return>", self.submit_text)
+        self.entry.bind("<KP_Enter>", self.submit_text)
+        self.entry.bind("<Shift-Return>", self.insert_line_break)
+        self.entry.bind("<Shift-KP_Enter>", self.insert_line_break)
+        self.entry.bind("<Control-Return>", self.submit_text)
+        self.entry.bind("<Control-KP_Enter>", self.submit_text)
+
+        buttons = tk.Frame(composer, bg=UI_CARD)
+        buttons.grid(row=0, column=1, sticky="se")
+        self._composer_button(buttons, "🎤", self.talk).pack(side="left", padx=3)
+        self._composer_button(buttons, "■", self.stop_all).pack(side="left", padx=3)
+        send_button = tk.Button(buttons, text="➤", command=self.submit_text, bg=UI_ACCENT, fg="#ffffff",
+                                activebackground="#934d2d", activeforeground="#ffffff", relief="flat", bd=0,
+                                font=("Segoe UI Symbol", 14, "bold"), width=3, height=1, cursor="hand2")
+        send_button.pack(side="left", padx=(3, 0))
+
+        composer_footer = tk.Frame(center, bg=UI_BG)
+        composer_footer.grid(row=5, column=0, sticky="ew", pady=(8, 0))
+        model_row = tk.Frame(composer_footer, bg=UI_BG)
+        model_row.pack(side="left")
+        tk.Label(model_row, text="MODEL", fg=UI_MUTED, bg=UI_BG,
+                 font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 8))
+        self.model_var = tk.StringVar(value="Auto (recommended)")
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure("Jarvis.TCombobox", fieldbackground=UI_CARD, background=UI_CARD,
+                        foreground=UI_TEXT, bordercolor=UI_BORDER, arrowcolor=UI_MUTED, arrowsize=12, padding=5)
+        style.map("Jarvis.TCombobox", fieldbackground=[("readonly", UI_CARD)],
+                  foreground=[("readonly", UI_TEXT)], background=[("active", UI_SIDEBAR)])
+        self.model_select = ttk.Combobox(model_row, textvariable=self.model_var, state="readonly",
+                                         width=31, style="Jarvis.TCombobox")
+        self.model_select["values"] = ("Auto (recommended)",)
+        self.model_select.pack(side="left")
+        self.model_select.bind("<<ComboboxSelected>>", self._set_model_preference)
+        self.model_note = tk.Label(model_row, text="Auto backups",
+                                   fg=UI_MUTED, bg=UI_BG, font=("Segoe UI", 8))
+        self.model_note.pack(side="left", padx=(8, 0))
+
+        self.hint = tk.Label(composer_footer, text="", fg=UI_MUTED, bg=UI_BG,
+                             font=("Segoe UI", 8), anchor="e", justify="right", wraplength=230)
+        self.hint.pack(side="right", padx=(10, 0))
+
+        self._build_overlay(overlay_size)
+
+    def _sidebar_button(self, parent, text: str, command):
+        tk.Button(parent, text=text, command=command, bg=UI_SIDEBAR, fg=UI_TEXT,
+                  activebackground=UI_SELECTED, activeforeground=UI_ACCENT, relief="flat", bd=0,
+                  font=("Segoe UI", 10), anchor="w", padx=10, pady=8, cursor="hand2").pack(fill="x", pady=2)
+
+    def _composer_button(self, parent, text: str, command):
+        return tk.Button(parent, text=text, command=command, bg=UI_CARD, fg=UI_ACCENT,
+                         activebackground=UI_SIDEBAR, activeforeground=UI_ACCENT, relief="flat",
+                         font=("Segoe UI", 12), width=3, height=1, cursor="hand2", bd=0)
+
+    def _clear_input_hint(self, _event=None):
+        if self.entry.get("1.0", "end-1c") == self.input_placeholder:
+            self.entry.delete("1.0", "end")
+            self.entry.configure(fg=UI_TEXT)
+
+    def _restore_input_hint(self, _event=None):
+        if not self.entry.get("1.0", "end-1c").strip():
+            self.entry.delete("1.0", "end")
+            self.entry.insert("1.0", self.input_placeholder)
+            self.entry.configure(fg=UI_MUTED)
+
+    def toggle_sidebar(self):
+        if self.sidebar_visible:
+            self.sidebar.grid_remove()
+        else:
+            self.sidebar.grid()
+        self.sidebar_visible = not self.sidebar_visible
+
+    def restart(self):
+        import subprocess
+        try:
+            subprocess.Popen([sys.executable, str(HERE / "jarvis.py"), "--restart"], cwd=HERE,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as e:
+            log.exception("couldn't restart JARVIS")
+            messagebox.showerror("JARVIS", f"Couldn't restart JARVIS: {e}", parent=self.root)
+            return
+        self.quit()
+
+    def refresh_model_options(self):
+        routes = getattr(self.brain, "routes", [])
+        values = ("Auto (recommended)", *(route.label for route in routes))
+        self.model_select["values"] = values
+        preferred = getattr(self.brain, "preferred_route", None)
+        self.model_var.set(preferred if preferred in values else values[0])
+
+    def _set_model_preference(self, _event=None):
+        if self.brain is None:
+            return
+        selected = self.model_var.get()
+        self.brain.preferred_route = None if selected == "Auto (recommended)" else selected
+        self.model_note.config(text=("Auto backups" if self.brain.preferred_route is None
+                                     else "Preferred · backups on"))
 
     def _build_overlay(self, size: int):
         """A frameless, see-through golden orb that floats over the desktop while JARVIS works in the tray."""
@@ -573,11 +738,6 @@ class JarvisApp:
             self.overlay.withdraw()
             self.overlay_visible = False
             self.set_caption("")
-
-    def _btn(self, parent, text, cmd, small=False):
-        return tk.Button(parent, text=text, command=cmd, bg=PANEL, fg=GOLD, activebackground=DIM,
-                         activeforeground=TEXT, relief="flat", font=("Segoe UI", 9 if small else 12),
-                         padx=8 if small else 12, pady=2 if small else 4, cursor="hand2")
 
     def write(self, who: str, text: str, tag: str):
         if who == "JARVIS" and persona.is_ultron():
@@ -658,6 +818,7 @@ class JarvisApp:
                            on_status=lambda s: self.ui_q.put(("state", s)),
                            on_tool=lambda t: self.ui_q.put(("tool", t)),
                            on_say=lambda s: self.ui_q.put(("interim", s)))
+        self.refresh_model_options()
         shortcuts.prepare()  # the Start menu's apps, for instant "open Discord"
         phone.ON_STEP = lambda t: self.ui_q.put(("tool", f"📱 {t}"))
         # JARVIS on the phone: the app's page, reached from the phone through the debugging link
@@ -739,11 +900,17 @@ class JarvisApp:
                               f"permissions: {safety.MODE}")
 
     # ------------------------------------------------------------------ input
-    def submit_text(self):
-        text = self.entry.get().strip()
-        if text:
-            self.entry.delete(0, "end")
+    def submit_text(self, _event=None):
+        text = self.entry.get("1.0", "end-1c").strip()
+        if text and text != self.input_placeholder:
+            self.entry.delete("1.0", "end")
+            self.entry.configure(fg=UI_TEXT)
             self.handle(text, "typed")
+        return "break"
+
+    def insert_line_break(self, _event=None):
+        self.entry.insert("insert", "\n")
+        return "break"
 
     def handle(self, text: str, origin: str):
         """origin: typed | voice | guest (a voice that isn't the owner's) | routine | telegram"""
@@ -1071,7 +1238,7 @@ class JarvisApp:
                  "speaking": "SPEAKING", "retrying": "SWITCHING BRAINS…"}
         text, modes = label.get(shown, shown.upper()), self._modes()
         self.status_lbl.config(text=f"{text}   ·   {modes}" if modes else text,
-                               fg=GOLD if shown != "idle" or modes else DIM)
+                               fg=UI_ACCENT if shown != "idle" or modes else UI_MUTED)
         self._update_overlay(shown)
         level = self.ears.level
         if self.root.winfo_viewable():
@@ -1087,7 +1254,7 @@ class JarvisApp:
         import hud
         ultron = mode == persona.ULTRON
         hud.THEME = mode
-        colour = ULTRON_RED if ultron else GOLD
+        colour = ULTRON_RED if ultron else UI_ACCENT
         self.title_lbl.configure(text="U . L . T . R . O . N" if ultron else "J . A . R . V . I . S", fg=colour)
         self.root.title(persona.NAMES[mode])
         self.log.tag_config("jarvis", foreground=colour)
@@ -1614,6 +1781,7 @@ def main():
     parser.add_argument("--background", action="store_true", help="start hidden in the system tray")
     parser.add_argument("--ask", default="", help="send a command to JARVIS")
     parser.add_argument("--desk", action="store_true", help="open the holo desk (starting JARVIS if needed)")
+    parser.add_argument("--restart", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--smoke", type=float, default=0, help=argparse.SUPPRESS)  # self-test: run N seconds, no audio
     parser.add_argument("--quit", action="store_true", help="close the running JARVIS cleanly (e.g. to restart it)")
     parser.add_argument("--pair-phone", action="store_true", help="pair your Android phone (one time; see README)")
@@ -1634,6 +1802,14 @@ def main():
         return
 
     server = claim_single_instance()
+    if args.restart:
+        deadline = time.monotonic() + 60
+        while server is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+            server = claim_single_instance()
+        if server is None:
+            log.error("timed out waiting for the previous JARVIS instance to stop")
+            return
     if server is None and not args.smoke:
         send_to_running(f"ask:{args.ask}" if args.ask else "desk" if args.desk
                         else ("show" if not args.background else "noop"))
