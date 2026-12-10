@@ -762,15 +762,28 @@ class JarvisApp:
         self.stage.coords("brand", 64, 34)
         self.stage.coords(self.status_lbl.item, w - 26, 18)
         self.stage.coords("restart", w - 26, 58)
-        self.stage.coords(self.title_lbl.item, w / 2, 98)
-        self.stage.coords("subtitle", w / 2, 130)
-        self.stage.coords("convo", pad, 172)
+        # The title block is stacked from the real text heights, so it still fits at any display scale.
+        self.stage.update_idletasks()
+        title_h, sub_h, convo_h = (self._text_height(self.title_lbl.item), self._text_height("subtitle"),
+                                   self._text_height("convo"))
+        y = 66.0
+        self.stage.coords(self.title_lbl.item, w / 2, y + title_h / 2)
+        y += title_h + round(title_h * 0.22)
+        self.stage.coords("subtitle", w / 2, y + sub_h / 2)
+        y += sub_h + round(sub_h * 1.4)
+        self.stage.coords("convo", pad, y + convo_h / 2)
+        y += convo_h + round(convo_h * 0.5)
         self.stage.coords(self.bottom_item, w / 2, h - 22)
         self.stage.itemconfigure(self.bottom_item, width=max(320, w - 2 * pad))
         self.stage.update_idletasks()
         box = self.stage.bbox(self.bottom_item)
         bar_top = box[1] if box else h - 150
-        self.log.place(pad, 198, w - 2 * pad, bar_top - 12)
+        self.log.place(pad, int(y), w - 2 * pad, bar_top - 12)
+
+    def _text_height(self, item) -> float:
+        """The drawn height of a canvas text item, so the page stacks its words from real sizes."""
+        box = self.stage.bbox(item)
+        return float(box[3] - box[1]) if box else 20.0
 
     def _sidebar_button(self, parent, text: str, command):
         tk.Button(parent, text=text, command=command, bg=UI_SIDEBAR, fg=UI_TEXT,
