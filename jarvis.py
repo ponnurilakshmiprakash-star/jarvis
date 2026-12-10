@@ -19,7 +19,7 @@ import time
 import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import messagebox, scrolledtext, simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 if sys.stdout is None:  # pythonw has no console; some libraries still print
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -247,7 +247,8 @@ class OrbRenderer:
 
     def __init__(self, main_size: int, overlay_size: int):
         import hud
-        self.orbs = {"main": hud.Orb(main_size), "overlay": hud.Orb(overlay_size, quality=0.7, seed=11)}
+        self.orbs = {"main": hud.Orb(main_size, grain=False),  # clean rings, no dust, drawn near screen size
+                     "overlay": hud.Orb(overlay_size, quality=0.7, seed=11)}
         self.target: tuple[str, str, float] | None = None
         self.both = False  # the floating orb is pinned over the desktop: draw it too while the window is open
         self._frames: dict = {}
@@ -277,13 +278,132 @@ class OrbRenderer:
             except Exception:
                 log.exception("orb render failed")
                 time.sleep(1)
-            fps = 18 if state == "idle" else 30  # calm and cheap when idle, fluid when active
+            # calm and cheap when idle, fluid when active; the page hologram is drawn big, so it runs slower
+            fps = (10 if state == "idle" else 14) if which == "main" else (18 if state == "idle" else 30)
             time.sleep(max(0.005, 1 / fps - (time.time() - start)))
 
 
 # ======================================================================================================
 # The app
 # ======================================================================================================
+class StageText:
+    """Text drawn on the holo canvas that still answers config() like a label does."""
+
+    def __init__(self, canvas, **options):
+        self.canvas = canvas
+        self.item = canvas.create_text(0, 0, **options)
+
+    def config(self, **options):
+        if "fg" in options:
+            options["fill"] = options.pop("fg")
+        options.pop("bg", None)
+        self.canvas.itemconfigure(self.item, **options)
+
+    configure = config
+
+
+class CanvasLog:
+    """The conversation, written straight on the page hologram: no box and no background, so the orb shows
+    through the words. The mouse wheel scrolls back through the last messages."""
+
+    STYLES = {  # tag: (name colour, name font, body colour, body font)
+        "you": (STEEL, ("Segoe UI", 10, "bold"), UI_TEXT, ("Segoe UI", 10)),
+        "jarvis": (UI_ACCENT, ("Segoe UI", 10, "bold"), UI_TEXT, ("Segoe UI", 10)),
+        "tool": (UI_MUTED, ("Segoe UI", 10, "bold"), UI_MUTED, ("Consolas", 9)),
+        "alert": (UI_ACCENT, ("Segoe UI", 10, "bold"), UI_ACCENT, ("Segoe UI", 10)),
+        "err": (RED, ("Segoe UI", 10, "bold"), RED, ("Segoe UI", 10)),
+    }
+
+    def __init__(self, canvas, keep: int = 150):
+        self.canvas = canvas
+        self.keep = keep
+        self.entries: list[tuple[str, str, str]] = []
+        self.styles = {tag: list(style) for tag, style in self.STYLES.items()}
+        self.x, self.top, self.width, self.bottom = 46, 200, 700, 600
+        self.offset = 0.0  # pixels scrolled back from the newest message
+        self.height = 0.0
+        canvas.bind("<MouseWheel>", self._wheel, add="+")
+
+    # -- the part of the Text widget's interface that the rest of JARVIS uses --
+    def insert(self, _index, text: str, tag: str | None = None):
+        self.message("", text, tag or "tool")
+
+    def delete(self, *_args):
+        self.entries.clear()
+        self.offset = 0.0
+        self._draw()
+
+    def see(self, *_args):
+        if self.offset:
+            self.offset = 0.0
+            self._draw()
+
+    def configure(self, **_options):
+        return None
+
+    define = configure
+
+    def tag_config(self, tag: str, foreground: str | None = None, **_options):
+        style = self.styles.get(tag)
+        if style is not None and foreground:
+            style[0] = style[2] = foreground
+            self._draw()
+
+    # -- drawing --
+    def message(self, who: str, text: str, tag: str = "tool"):
+        if tag not in self.styles:
+            tag = "tool"
+        self.entries.append((who or "", text, tag))
+        del self.entries[:-self.keep]
+        self.offset = 0.0
+        self._draw()
+
+    def place(self, x: int, top: int, width: int, bottom: int):
+        self.x, self.top, self.width, self.bottom = int(x), int(top), max(160, int(width)), int(bottom)
+        self._draw()
+
+    def _draw(self):
+        canvas = self.canvas
+        canvas.delete("log")
+        y = float(self.top)
+        for who, text, tag in self.entries:
+            name_colour, name_font, body_colour, body_font = self.styles[tag]
+            if who:
+                item = canvas.create_text(self.x, y, text=who, fill=name_colour, font=name_font, anchor="nw",
+                                          tags=("log",))
+                y = self._bottom(item, y) + 3
+            for line in (text or "").splitlines():
+                if not line.strip():
+                    y += 7
+                    continue
+                item = canvas.create_text(self.x, y, text=line, fill=body_colour, font=body_font, anchor="nw",
+                                          width=self.width, tags=("log",))
+                y = self._bottom(item, y) + 4
+            y += 8
+        self.height = y - self.top
+        view = max(60, self.bottom - self.top)
+        self.offset = max(0.0, min(self.offset, max(0.0, self.height - view)))
+        if self.height <= view:
+            shift = 0.0  # short conversation: it starts at the top, under its heading
+        else:
+            shift = (self.bottom - self.offset) - (self.top + self.height)  # newest words at the bottom
+        for item in canvas.find_withtag("log"):
+            canvas.move(item, 0, shift)
+            box = canvas.bbox(item)
+            inside = bool(box) and box[3] > self.top and box[1] < self.bottom
+            canvas.itemconfigure(item, state="normal" if inside else "hidden")
+
+    def _bottom(self, item, y: float) -> float:
+        box = self.canvas.bbox(item)
+        return float(box[3]) if box else y + 18
+
+    def _wheel(self, event):
+        if self.height <= self.bottom - self.top:
+            return
+        self.offset += (event.delta / 120) * 60
+        self._draw()
+
+
 class JarvisApp:
     def __init__(self, root: tk.Tk, server: socket.socket | None, background: bool, smoke: float = 0,
                  first_command: str = ""):
@@ -466,8 +586,8 @@ class JarvisApp:
     def _build_ui(self):
         root = self.root
         root.title("J.A.R.V.I.S.")
-        try:  # 96 dpi is the size the layout was drawn for; a bigger scale makes it taller than the screen
-            root.tk.call("tk", "scaling", min(float(root.winfo_fpixels("1i")), 96.0) / 72.0)
+        try:  # text at 100% of the screen's own scale (120 dpi here; it was capped to 96 dpi, so 80% of this)
+            root.tk.call("tk", "scaling", float(root.winfo_fpixels("1i")) / 72.0)
         except (ValueError, tk.TclError):
             pass
         # Fit the screen: 1440x900 does not fit a 1536x864 laptop, and the composer ended up below the
@@ -483,23 +603,31 @@ class JarvisApp:
 
         from PIL import Image, ImageTk
         scale = max(1.0, root.winfo_fpixels("1i") / 96)
-        self.orb_size = int(min(300, max(200, 250 * scale)))
+        self.orb_size = int(min(300, max(200, 250 * scale)))  # the floating orb keeps its own small window
         overlay_size = int(self.orb_size * 0.62)
-        blank = Image.new("RGB", (self.orb_size, self.orb_size), (5, 7, 13))
-        self.orb_photo = ImageTk.PhotoImage(blank)
+        # The page hologram is drawn at 1.2x the screen height, so it fills the page without a big, blurry
+        # stretch: a 1080p screen renders it at 1296 px instead of the old 520 px.
+        holo_size = int(min(1400, max(900, sh * 1.2)))
         self.overlay_photo = ImageTk.PhotoImage(Image.new("RGB", (overlay_size, overlay_size), (0, 0, 0)))
-        self.renderer = OrbRenderer(self.orb_size, overlay_size)
+        self.back_photo = ImageTk.PhotoImage(Image.new("RGB", (w, h), BG))
+        self._page_size = (w, h)
+        self._page_black = Image.new("RGB", (w, h), (0, 0, 0))
+        self._page_bg = Image.new("RGB", (w, h), BG)
+        self.renderer = OrbRenderer(holo_size, overlay_size)
 
         root.grid_rowconfigure(0, weight=1)
         root.grid_columnconfigure(1, weight=1)
         self.sidebar = tk.Frame(root, bg=UI_SIDEBAR, width=260, padx=18, pady=20)
         self.sidebar.grid(row=0, column=0, sticky="ns")
         self.sidebar.grid_propagate(False)
-        workspace = tk.Frame(root, bg=UI_BG)
-        workspace.grid(row=0, column=1, sticky="nsew")
-        workspace.grid_rowconfigure(1, weight=1)
-        workspace.grid_columnconfigure(0, weight=1)
         self.sidebar_visible = True
+
+        # The page is one canvas: the hologram fills it, and the top bar, the title and the conversation are
+        # written straight on it with nothing behind them, so the orb shows through the words.
+        self.stage = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0, width=1, height=1)
+        self.stage.grid(row=0, column=1, sticky="nsew")
+        self.holo = self.stage.create_image(0, 0, image=self.back_photo, anchor="nw", tags=("holo",))
+        self.stage.tag_bind("holo", "<Button-1>", lambda e: self.talk())
 
         brand = tk.Frame(self.sidebar, bg=UI_SIDEBAR)
         brand.pack(fill="x", pady=(0, 28))
@@ -538,59 +666,29 @@ class JarvisApp:
                            activeforeground=UI_ACCENT, font=("Segoe UI", 9), anchor="w",
                            padx=0).pack(fill="x", pady=3)
 
-        topbar = tk.Frame(workspace, bg=UI_CARD, height=58, padx=22)
-        topbar.grid(row=0, column=0, sticky="ew")
-        topbar.grid_propagate(False)
-        tk.Button(topbar, text="☰", command=self.toggle_sidebar, bg=UI_CARD, fg=UI_MUTED,
-                  activebackground=UI_SIDEBAR, relief="flat", bd=0, font=("Segoe UI", 15),
-                  cursor="hand2").pack(side="left", padx=(0, 14))
-        tk.Label(topbar, text="JARVIS", fg=UI_TEXT, bg=UI_CARD,
-                 font=("Segoe UI", 11, "bold")).pack(side="left")
-        self.status_lbl = tk.Label(topbar, text="ONLINE", fg=UI_ACCENT, bg=UI_CARD,
-                                   font=("Segoe UI", 9, "bold"))
-        self.status_lbl.pack(side="right", padx=(12, 0))
-        tk.Button(topbar, text="Restart", command=self.restart, bg=UI_CARD, fg=UI_ACCENT,
-                  activebackground=UI_SIDEBAR, activeforeground=UI_TEXT, relief="flat", bd=0,
-                  font=("Segoe UI", 9, "bold"), padx=8, pady=5, cursor="hand2").pack(side="right")
+        # top bar, drawn on the page: the menu, the name, the status and Restart
+        self.stage.create_text(26, 34, text="☰", fill=UI_MUTED, font=("Segoe UI", 15), anchor="w",
+                               tags=("menu",))
+        self.stage.tag_bind("menu", "<Button-1>", lambda e: self.toggle_sidebar())
+        self.stage.create_text(64, 34, text="JARVIS", fill=UI_TEXT, font=("Segoe UI", 11, "bold"), anchor="w",
+                               tags=("brand",))
+        self.status_lbl = StageText(self.stage, text="ONLINE", fill=UI_ACCENT, font=("Segoe UI", 9, "bold"),
+                                    anchor="ne")
+        self.stage.create_text(0, 0, text="Restart", fill=UI_ACCENT, font=("Segoe UI", 9, "bold"),
+                               anchor="se", tags=("restart",))
+        self.stage.tag_bind("restart", "<Button-1>", lambda e: self.restart())
 
-        # Packed, not gridded, and the composer is packed before the log: the input box then stays visible
-        # however short the window is, as the old window did.
-        center = tk.Frame(workspace, bg=UI_BG, padx=34, pady=12)
-        center.grid(row=1, column=0, sticky="nsew")
+        self.title_lbl = StageText(self.stage, text="J . A . R . V . I . S", fill=UI_ACCENT,
+                                   font=("Segoe UI", 21, "bold"), anchor="center")
+        self.stage.create_text(0, 0, text="Your personal assistant, ready when you are.", fill=UI_MUTED,
+                               font=("Segoe UI", 10), anchor="center", tags=("subtitle",))
+        self.stage.create_text(0, 0, text="Conversation", fill=UI_TEXT, font=("Segoe UI", 11, "bold"),
+                               anchor="w", tags=("convo",))
+        self.log = CanvasLog(self.stage)
 
-        welcome = tk.Frame(center, bg=UI_BG)
-        welcome.pack(fill="x", pady=(3, 7))
-        self.title_lbl = tk.Label(welcome, text="J . A . R . V . I . S", fg=UI_ACCENT, bg=UI_BG,
-                                  font=("Segoe UI", 21, "bold"))
-        self.title_lbl.pack()
-        tk.Label(welcome, text="Your personal assistant, ready when you are.",
-                 fg=UI_MUTED, bg=UI_BG, font=("Segoe UI", 10)).pack(pady=(2, 0))
-
-        orb_stage = tk.Frame(center, bg=UI_ORB_BG, width=self.orb_size, height=self.orb_size)
-        orb_stage.pack(pady=(0, 12))
-        orb_stage.grid_propagate(False)
-        self.orb_label = tk.Label(orb_stage, image=self.orb_photo, bg=UI_ORB_BG, bd=0, cursor="hand2")
-        self.orb_label.pack(fill="both", expand=True)
-        self.orb_label.bind("<Button-1>", lambda e: self.talk())
-
-        conversation_label = tk.Frame(center, bg=UI_BG)
-        conversation_label.pack(fill="x", pady=(0, 6))
-        tk.Label(conversation_label, text="Conversation", fg=UI_TEXT, bg=UI_BG,
-                 font=("Segoe UI", 11, "bold")).pack(side="left")
-        self.log = scrolledtext.ScrolledText(center, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_ACCENT,
-                                             relief="flat", font=("Segoe UI", 10), wrap="word", padx=16, pady=12,
-                                             state="disabled", height=5, highlightthickness=1,
-                                             highlightbackground=UI_BORDER)
-        self.log.vbar.configure(bg=UI_CARD, troughcolor=UI_BG, activebackground=UI_BORDER,
-                                highlightbackground=UI_BG, relief="flat", bd=0)
-
-        self.log.tag_config("you", foreground=STEEL, font=("Segoe UI", 10, "bold"))
-        self.log.tag_config("jarvis", foreground=UI_ACCENT, font=("Segoe UI", 10, "bold"))
-        self.log.tag_config("tool", foreground=UI_MUTED, font=("Consolas", 9))
-        self.log.tag_config("alert", foreground=UI_ACCENT)
-        self.log.tag_config("err", foreground=RED)
-
-        composer = tk.Frame(center, bg=UI_CARD, padx=12, pady=10, highlightthickness=1,
+        # The input bar is placed by _layout at the bottom of the page, so it never falls off the window.
+        self.bottom = tk.Frame(self.stage, bg=UI_BG)
+        composer = tk.Frame(self.bottom, bg=UI_CARD, padx=12, pady=10, highlightthickness=1,
                             highlightbackground=UI_BORDER)
         composer.grid_columnconfigure(0, weight=1)
         self.entry = tk.Text(composer, bg=UI_CARD, fg=UI_TEXT, insertbackground=UI_ACCENT, relief="flat",
@@ -617,7 +715,7 @@ class JarvisApp:
                                 font=("Segoe UI Symbol", 14, "bold"), width=3, height=1, cursor="hand2")
         send_button.pack(side="left", padx=(3, 0))
 
-        composer_footer = tk.Frame(center, bg=UI_BG)
+        composer_footer = tk.Frame(self.bottom, bg=UI_BG)
         model_row = tk.Frame(composer_footer, bg=UI_BG)
         model_row.pack(side="left")
         tk.Label(model_row, text="MODEL", fg=UI_MUTED, bg=UI_BG,
@@ -639,15 +737,40 @@ class JarvisApp:
         self.model_note.pack(side="left", padx=(8, 0))
 
         self.hint = tk.Label(composer_footer, text="", fg=UI_MUTED, bg=UI_BG,
-                             font=("Segoe UI", 8), anchor="e", justify="right", wraplength=230)
+                             font=("Segoe UI", 8), anchor="e", justify="right", wraplength=360)
         self.hint.pack(side="right", padx=(10, 0))
 
-        # Bottom rows first, then the log takes whatever height is left: the input box never falls off the window.
-        composer_footer.pack(side="bottom", fill="x", pady=(8, 0))
-        composer.pack(side="bottom", fill="x", pady=(10, 0))
-        self.log.pack(fill="both", expand=True)
-
+        composer.pack(side="top", fill="x")
+        composer_footer.pack(side="top", fill="x", pady=(8, 0))
+        self.bottom_item = self.stage.create_window(w // 2, h - 22, window=self.bottom, anchor="s")
+        self.stage.bind("<Configure>", self._on_stage_resize)
         self._build_overlay(overlay_size)
+
+    def _on_stage_resize(self, _event=None):
+        job = getattr(self, "_layout_job", None)
+        if job:
+            self.root.after_cancel(job)
+        self._layout_job = self.root.after(80, self._layout)
+
+    def _layout(self):
+        """Place the page parts on the canvas: the top bar, the title, the conversation and the input bar."""
+        self._layout_job = None
+        w = max(360, self.stage.winfo_width())
+        h = max(360, self.stage.winfo_height())
+        pad = 46
+        self.stage.coords("menu", 26, 34)
+        self.stage.coords("brand", 64, 34)
+        self.stage.coords(self.status_lbl.item, w - 26, 18)
+        self.stage.coords("restart", w - 26, 58)
+        self.stage.coords(self.title_lbl.item, w / 2, 98)
+        self.stage.coords("subtitle", w / 2, 130)
+        self.stage.coords("convo", pad, 172)
+        self.stage.coords(self.bottom_item, w / 2, h - 22)
+        self.stage.itemconfigure(self.bottom_item, width=max(320, w - 2 * pad))
+        self.stage.update_idletasks()
+        box = self.stage.bbox(self.bottom_item)
+        bar_top = box[1] if box else h - 150
+        self.log.place(pad, 198, w - 2 * pad, bar_top - 12)
 
     def _sidebar_button(self, parent, text: str, command):
         tk.Button(parent, text=text, command=command, bg=UI_SIDEBAR, fg=UI_TEXT,
@@ -809,14 +932,7 @@ class JarvisApp:
         if who == "JARVIS" and persona.is_ultron():
             who = "ULTRON"
         self.desk.note(who, text, tag)  # the holo desk's conversation panel (memory only)
-        self.log.configure(state="normal")
-        if who:
-            self.log.insert("end", f"{who}  ", tag)
-            self.log.insert("end", text + "\n\n")
-        else:
-            self.log.insert("end", text + "\n", tag)
-        self.log.configure(state="disabled")
-        self.log.see("end")
+        self.log.message(who, text, tag)
 
     def say(self, text: str):
         self.write("JARVIS", text, "jarvis")
@@ -1086,9 +1202,7 @@ class JarvisApp:
             return
         self.brain.reset()
         self.desk.clear()
-        self.log.configure(state="normal")
         self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
         self.say("Fresh start. What do you need?")
 
     def show_routines(self):
@@ -1800,10 +1914,36 @@ class JarvisApp:
         """Show the newest frame the orb renderer finished (it draws on its own thread)."""
         for which, img in self.renderer.take().items():
             try:
-                (self.orb_photo if which == "main" else self.overlay_photo).paste(img)
+                if which == "main":
+                    self._backdrop(img)
+                else:
+                    self.overlay_photo.paste(img)
             except Exception:
                 log.exception("orb paste failed")
         self.root.after(30, self.animate)
+
+    def _backdrop(self, img):
+        """Stretch the newest orb frame over the whole page, toned down so the words stay easy to read."""
+        from PIL import Image, ImageOps, ImageTk
+        w, h = self.stage.winfo_width(), self.stage.winfo_height()
+        if w < 20 or h < 20:
+            return
+        if self._page_size != (w, h):
+            self.back_photo = ImageTk.PhotoImage(Image.new("RGB", (w, h), BG))
+            self.stage.itemconfigure(self.holo, image=self.back_photo)
+            self._page_size = (w, h)
+            self._page_black = Image.new("RGB", (w, h), (0, 0, 0))
+            self._page_bg = Image.new("RGB", (w, h), BG)
+        # The whole orb, in the free space under the title and above the input box, so no ring is cut by
+        # the window edge or hidden behind the message box.
+        box = self.stage.bbox(self.bottom_item)
+        top = 150
+        bottom = (box[1] if box else h - 200) - 8
+        area = max(240, bottom - top)
+        art = ImageOps.contain(img, (area, area), method=Image.LANCZOS)
+        page = self._page_bg.copy()
+        page.paste(art, ((w - art.width) // 2, top + (area - art.height) // 2))
+        self.back_photo.paste(Image.blend(page, self._page_black, 0.38))
 
     # ------------------------------------------------------------------ shutdown
     def quit(self):

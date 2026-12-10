@@ -33,8 +33,9 @@ THEME = "jarvis"  # "ultron" switches every orb to ULTRON_STATES (it fades acros
 
 
 class Orb:
-    def __init__(self, size: int = 340, quality: float = 1.0, seed: int = 7):
+    def __init__(self, size: int = 340, quality: float = 1.0, seed: int = 7, grain: bool = True):
         self.S = size
+        self.grain = grain  # the page hologram is drawn clean: rings only, no dust and no little blocks
         rng = np.random.default_rng(seed)
         q = max(0.3, quality)
         # --- particle sphere (Fibonacci lattice + jitter) ---
@@ -126,7 +127,7 @@ class Orb:
         lum = (0.18 + 0.82 * depth ** 1.6) * tw
         px, py = c + x * R, c + y * R
         sizes = self.p_size * (0.55 + 0.6 * depth) * (1 + 0.5 * self.level)
-        for j in np.argsort(z):
+        for j in (np.argsort(z) if self.grain else ()):
             r_ = sizes[j]
             if r_ < 0.9:
                 d.point((px[j], py[j]), fill=colour(lum[j]))
@@ -171,12 +172,12 @@ class Orb:
                    fill=colour(0.9 if long else 0.45), width=2 if long else 1)
 
         # --- data fragments ---
-        for r, a0, ext, w, sp, b in self.frag:
+        for r, a0, ext, w, sp, b in (self.frag if self.grain else ()):
             rr = S * r * breathe
             a = a0 + math.degrees(self.frag_phase * sp * 0.6)
             flick = 0.7 + 0.3 * math.sin(t * 3 + a0)
             d.arc((c - rr, c - rr, c + rr, c + rr), a, a + ext, fill=colour(b * flick), width=int(w))
-        for r, a0, bw, bh, sp, b in self.blocks:
+        for r, a0, bw, bh, sp, b in (self.blocks if self.grain else ()):
             rr = S * r * swell ** 0.5 * breathe
             a = a0 + self.frag_phase * sp * 0.3
             bx, by = c + math.cos(a) * rr, c + math.sin(a) * rr
@@ -205,6 +206,10 @@ class Orb:
         # --- bloom ---
         small = img.resize((S // 3, S // 3), Image.BILINEAR)
         glow_wide = small.filter(ImageFilter.GaussianBlur(5)).resize((S, S), Image.BILINEAR)
+        if not self.grain:  # the page orb is big: one wide glow pass keeps the frame light
+            out = ImageChops.screen(img, glow_wide)
+            out = ImageChops.screen(out, glow_wide)
+            return ImageChops.add(out, Image.new("RGB", (S, S), bg))
         glow_tight = img.resize((S // 2, S // 2), Image.BILINEAR).filter(ImageFilter.GaussianBlur(1.5)).resize(
             (S, S), Image.BILINEAR)
         out = ImageChops.screen(img, glow_tight)
